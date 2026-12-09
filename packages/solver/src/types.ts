@@ -116,6 +116,7 @@ export interface MemberLoad {
   b?: number;
   /** Object that created the load (slab panel id), so the load goes when the object is removed */
   src?: string;
+  assignment?: 'frame' | 'slab';
 }
 
 export interface Combo {
@@ -151,6 +152,8 @@ export interface SlabPanel {
   postTensioned?: boolean;
   /** Load case ids the panel loads go to (defaults DL, SDL, LL) */
   cases?: { dead: string; sdl: string; live: string };
+  /** User-assigned downward loads by case, kN/m². */
+  extraLoads?: Record<string, number>;
   /** Superimposed dead load, kN/m² (dead = self-weight + sdl) */
   sdl?: number;
   thickness: number;

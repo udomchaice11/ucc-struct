@@ -154,3 +154,30 @@ describe('Editable grids and post-tensioned floor models', () => {
   });
 
 });
+
+describe('Individual frame and area loads', () => {
+  it('replaces only the user load and distributes additional slab weight without duplication', () => {
+    const base = small();
+    const slab = base.meta!.slabs!.find((panel) => panel.type === 'two-way')!;
+    const beam = base.memberLoads.find((load) => load.src === slab.id && load.case === 'LL')!.member;
+    const two: ReturnType<typeof applyOps> = applyOps(base, [
+      { op: 'assignFrameLoad', member: beam, case: 'LL', w: -2 },
+      { op: 'assignFrameLoad', member: beam, case: 'LL', w: -3 },
+      { op: 'assignSlabLoad', slab: slab.id, case: 'LL', q: 1 },
+      { op: 'assignSlabLoad', slab: slab.id, case: 'LL', q: 2 },
+    ]);
+    expect(two.warnings).toEqual([]);
+    const direct = two.model.memberLoads.filter((load) => load.assignment === 'frame');
+    expect(direct.map((load) => load.w)).toEqual([-3]);
+    const extra = two.model.memberLoads.filter((load) => load.assignment === 'slab');
+    const force = extra.reduce((sum, load) => {
+      const member = two.model.members.find((item) => item.id === load.member)!;
+      const a = two.model.nodes.find((node) => node.id === member.i)!;
+      const b = two.model.nodes.find((node) => node.id === member.j)!;
+      return sum - 0.5 * (load.w + (load.w2 ?? load.w)) * ((load.b ?? 1) - (load.a ?? 0)) * Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z);
+    }, 0);
+    expect(force).toBeCloseTo(2 * (slab.x1 - slab.x0) * (slab.y1 - slab.y0));
+    expect(two.model.memberLoads.filter((load) => !load.assignment)).toEqual(base.memberLoads);
+    expect(base.meta!.slabs!.find((panel) => panel.id === slab.id)?.extraLoads).toBeUndefined();
+  });
+});

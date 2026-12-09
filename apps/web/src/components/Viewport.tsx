@@ -6,6 +6,7 @@ import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeome
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 import { CSS2DObject, CSS2DRenderer } from 'three/examples/jsm/renderers/CSS2DRenderer.js';
 import { memberEnds, memberExtreme, memberStations, memberStress, type ForceKey, type LoadResult, type Model, type Stations } from '@udomstr/solver';
+import { slabLoadForCase } from '../lib/appliedLoads';
 import { fmt } from '../lib/format';
 import { UNIT_SYS, unitOf, type UnitSys } from '../lib/units';
 import { heat, hex, ratioColor } from '../lib/colormap';
@@ -27,6 +28,8 @@ export interface ViewportProps {
   displacement?: 'X' | 'Y';
   resultModel?: Model;
   slabGrid?: boolean;
+  appliedCase?: string;
+  appliedMode?: 'frame' | 'slab';
   display: Display;
   scale?: number;
   selected?: string[];
@@ -346,7 +349,7 @@ class Ctl {
         if (result.end[m.id] && result.local[m.id]) this.stations.set(m.id, memberStations(model, result, m.id, 15, true));
       }
     }
-    const sig = [model, result, props.display, props.scale, (props.selected ?? []).join('|'), props.focusZ, opts.extrude, opts.shrink, opts.slabs, opts.memberLabels, opts.slabLoadPaths, opts.forceValues, props.units, props.reactionView, props.lateralCase, props.displacement, props.resultModel, props.slabGrid, theme, props.ratios, props.colors, props.clipZ, (props.drawStart ?? []).join(','), (props.selectedNodes ?? []).join('|')];
+    const sig = [model, result, props.display, props.scale, (props.selected ?? []).join('|'), props.focusZ, opts.extrude, opts.shrink, opts.slabs, opts.memberLabels, opts.slabLoadPaths, opts.forceValues, props.units, props.reactionView, props.lateralCase, props.displacement, props.resultModel, props.slabGrid, props.appliedCase, props.appliedMode, theme, props.ratios, props.colors, props.clipZ, (props.drawStart ?? []).join(','), (props.selectedNodes ?? []).join('|')];
     if (this.lastSig && sig.every((v, i) => v === this.lastSig![i])) return;
     this.lastSig = sig;
     this.buildDynamic(opts);
@@ -851,6 +854,48 @@ class Ctl {
         }
       }
       if (pos.length) this.dyn.add(this.lines(pos, col, 1, 0.72));
+    }
+
+    const { appliedCase, appliedMode } = this.props;
+    if (appliedCase && appliedMode === 'slab') {
+      for (const panel of model.meta?.slabs ?? []) {
+        if (!visibleLevel(panel.z)) continue;
+        const q = slabLoadForCase(panel, appliedCase);
+        if (!q) continue;
+        this.dyn.add(this.tag(`${appliedCase} ${fmt(q)} kN/m² ↓`, (panel.x0 + panel.x1) / 2, (panel.y0 + panel.y1) / 2, panel.z, 'applied-load-tag'));
+      }
+    }
+    if (appliedCase && appliedMode === 'frame') {
+      const loadsByMember = new Map<string, number[]>();
+      for (let i = 0; i < model.memberLoads.length; i++) {
+        const load = model.memberLoads[i];
+        if (load.case !== appliedCase) continue;
+        const list = loadsByMember.get(load.member) ?? [];
+        list.push(i);
+        loadsByMember.set(load.member, list);
+      }
+      const positions: number[] = [], colors: number[] = [];
+      const color = hex(this.theme === 'light' ? '#922b70' : '#ff9fe2');
+      for (const member of model.members) {
+        const indexes = loadsByMember.get(member.id);
+        if (!indexes || member.kind === 'column' || !this.visible(member)) continue;
+        const a = nodes.get(member.i), b = nodes.get(member.j);
+        if (!a || !b) continue;
+        const [start, end] = memberEnds(a, b, member.offset);
+        const at = (t: number) => start.map((v, i) => v + (end[i] - v) * t);
+        for (const index of indexes) {
+          const load = model.memberLoads[index];
+          positions.push(...at(load.a ?? 0), ...at(load.b ?? 1));
+          colors.push(...color, ...color);
+        }
+        const [x, y, z] = at(0.5);
+        const load = model.memberLoads[indexes[0]];
+        const unit = load.dir === 'T' ? 'kN·m/m' : 'kN/m';
+        const description = indexes.length > 1 ? `${indexes.length} รายการ`
+          : `${load.dir} ${fmt(load.w)}${load.w2 != null && load.w2 !== load.w ? `→${fmt(load.w2)}` : ''} ${unit}`;
+        this.dyn.add(this.tag(`${appliedCase} · ${description}`, x, y, clipZ ?? z, 'applied-load-tag'));
+      }
+      if (positions.length) this.dyn.add(this.lines(positions, colors, 4));
     }
 
     const reactionView = this.props.reactionView;

@@ -13,6 +13,8 @@ export function supportName(f: readonly boolean[]): string {
 /** One-line Thai description of a model edit. */
 export function opText(o: Op): string {
   switch (o.op) {
+    case 'assignFrameLoad': return `กำหนดโหลดคาน ${o.member} · ${o.case}`;
+    case 'assignSlabLoad': return `กำหนดโหลดพื้น ${o.slab} · ${o.case}`;
     case 'memberName': return `ตั้งชื่อ ${o.member} เป็น ${o.name || 'ชื่อเดิม'}`;
     case 'loadCase': return `กำหนดกรณีโหลด ${o.value.id}`;
     case 'loadCombo': return `กำหนดชุดโหลด ${o.value.id}`;

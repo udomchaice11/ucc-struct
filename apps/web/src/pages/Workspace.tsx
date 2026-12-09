@@ -14,6 +14,7 @@ import { GridStoryForm, SectionsForm } from '../components/Forms';
 import Inspector from '../components/Inspector';
 import LateralResults, { type LateralCaseId } from '../components/LateralResults';
 import LoadDefinitions from '../components/LoadDefinitions';
+import MemberLoads, { type AppliedLoadMode } from '../components/MemberLoads';
 import MenuBar, { type Menu } from '../components/MenuBar';
 import OpDialog, { type DialogKind } from '../components/OpDialog';
 import { AnalysisPanel, BenchPanel, DesignPanel, GroupsPanel, LoadsPanel, MaterialsPanel, ModelPanel, ModulesPanel } from '../components/Panels';
@@ -34,7 +35,7 @@ import { FORCE_LABEL, fmt } from '../lib/format';
 import type { Theme } from '../lib/theme';
 import { UNIT_SYS, unitOf, type UnitSys } from '../lib/units';
 
-type Form = 'lateral' | 'roof' | 'loadDefinitions' | 'memberName' | 'reactions' | 'model' | 'grid' | 'materials' | 'sections' | 'loads' | 'groups' | 'analysis' | 'design' | 'bench' | 'modules' | 'shortcuts' | 'about' | 'plans' | 'checks' | 'ai' | 'slabs' | 'start';
+type Form = 'memberLoads' | 'lateral' | 'roof' | 'loadDefinitions' | 'memberName' | 'reactions' | 'model' | 'grid' | 'materials' | 'sections' | 'loads' | 'groups' | 'analysis' | 'design' | 'bench' | 'modules' | 'shortcuts' | 'about' | 'plans' | 'checks' | 'ai' | 'slabs' | 'start';
 type ColorMode = 'type' | 'section' | 'group' | 'custom';
 type SlabDraw = { type: 'two-way' | 'one-way-x' | 'one-way-y' | 'post-tensioned'; t: number; sdl: number; ll: number };
 const START_SEEN = 'ucc.start.seen';
@@ -79,6 +80,10 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
   const [selected, setSelected] = useState<string[]>([]);
   const [legend, setLegend] = useState<Legend | null>(null);
   const [vopts, setVopts] = useState<ViewOpts>(defaultViewOpts);
+  const [appliedMode, setAppliedMode] = useState<AppliedLoadMode>('frame');
+  const [loadTarget, setLoadTarget] = useState('');
+  const [appliedCase, setAppliedCase] = useState('');
+  const [showAppliedLoads, setShowAppliedLoads] = useState(true);
   const [lateralCase, setLateralCase] = useState<LateralCaseId>('EX');
   const [displacement, setDisplacement] = useState<'X' | 'Y'>();
   const [slabGrid, setSlabGrid] = useState(false);
@@ -123,7 +128,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
   const base = useMemo(() => imported ?? generateBuilding(params), [params, imported]);
   const edited = useMemo(() => applyOps(base, ops), [base, ops]);
   const full = edited.model;
-  const seismicSlabWarning = !!full.meta?.lateral?.seismic && ops.some((op) => op.op === 'slab' || op.op === 'slabDelete');
+  const seismicSlabWarning = !!full.meta?.lateral?.seismic && ops.some((op) => op.op === 'slab' || op.op === 'slabDelete' || op.op === 'assignSlabLoad');
   const roofWarning = !imported && (params.gableRise ?? 0) > 0;
   const warnings = [
     ...edited.warnings,
@@ -255,7 +260,18 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
       setToast(`บันทึกไม่สำเร็จ: ${(e as Error).message}`);
     }
   };
+  const appliedCaseId = full.cases.some((item) => item.id === appliedCase) ? appliedCase : full.cases[0]?.id ?? '';
+  const pickAppliedSlab = forms.includes('memberLoads') && appliedMode === 'slab' && mode === 'select';
+  const showMemberLoads = (kind: AppliedLoadMode, id = '') => {
+    setAppliedMode(kind);
+    setLoadTarget(id);
+    setShowAppliedLoads(true);
+    setDraw('select');
+    if (kind === 'slab') setWins((state) => ({ ...state, plan: true }));
+    openForm('memberLoads');
+  };
   const onPick = (id: string | null, additive: boolean) => {
+    if (id && forms.includes('memberLoads') && appliedMode === 'frame' && full.members.some((item) => item.id === id && item.kind !== 'column')) setLoadTarget(id);
     if (!id) { if (!additive) { setSelected([]); setSelNodes([]); } return; }
     if (!additive) setSelNodes([]);
     setSelected((s) => (additive ? (s.includes(id) ? s.filter((x) => x !== id) : [...s, id]) : [id]));
@@ -267,6 +283,13 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
     setSide(true);
   };
   const onPoint = (p: [number, number, number]) => {
+    if (pickAppliedSlab) {
+      const panel = full.meta?.slabs?.find((item) => Math.abs(item.z - p[2]) < 1e-6
+        && item.x0 <= p[0] && p[0] <= item.x1 && item.y0 <= p[1] && p[1] <= item.y1);
+      if (panel) setLoadTarget(panel.id);
+      else setToast('คลิกภายในแผงพื้นหรือเลือกจากรายการ');
+      return;
+    }
     if (mode === 'slab') {
       const bay = findBay(full, p[0], p[1], p[2]);
       if (!bay) { setToast('ไม่พบคานล้อมรอบจุดนี้ คลิกภายในช่องที่มีคานครบ 4 ด้านในหน้าต่างแปลน'); return; }
@@ -525,6 +548,8 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
       { label: upturnAll ? 'ยกเลิกคานหงาย' : 'คานหงาย (Upturn)', icon: <FlipVertical size={14} />, run: () => addOp({ op: 'upturn', members: selBeams.map((m) => m.id), on: !upturnAll }), disabled: !selBeams.length },
       { label: 'เสาตั้งบนคาน…', run: () => setDialog('columnOnBeam'), disabled: selBeams.length !== 1 || selected.length !== 1 || xy },
       { sep: true },
+      { label: 'โหลดรายคาน…', run: () => showMemberLoads('frame', selBeams[0]?.id) },
+      { label: 'โหลดรายแผงพื้น…', run: () => showMemberLoads('slab') },
       { label: 'น้ำหนักแผ่บนคาน (Frame Loads)…', run: () => setDialog('lineLoad'), disabled: none },
       { label: 'บันได (ถ่ายแรงลงคาน)…', icon: <Footprints size={14} />, run: () => setDialog('stair'), disabled: !selBeams.length },
       { sep: true },
@@ -566,6 +591,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
         label: `U${axis} · mm`, checked: displacement === axis,
         run: () => { setDisplay('none'); setDisplacement(displacement === axis ? undefined : axis); },
       })) },
+      { label: 'แสดงโหลดรายคาน / พื้น…', run: () => showMemberLoads(appliedMode, loadTarget) },
       { label: 'แรงปฏิกิริยาที่จุดต่อ…', checked: forms.includes('reactions'), disabled: !result, run: () => {
         if (forms.includes('reactions')) closeForm('reactions');
         else { setDisplay('none'); openForm('reactions'); }
@@ -627,9 +653,10 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
   const storyName = stories.find((s) => Math.abs(s.z - pz) < 1e-6)?.name ?? fmt(pz, 2);
   const vp = (win: 0 | 1) => (
     <Viewport model={full} result={result} display={display} scale={scale} selected={selected} onSelect={onPick} view={win === 1 ? 'top' : views[win]} units={units} lateralCase={forms.includes('lateral') ? lateralCase : undefined}
-      displacement={display === 'none' ? displacement : undefined} resultModel={model} slabGrid={slabGrid} reactionView={forms.includes('reactions') ? reactionView : undefined} viewNonce={nonce[win]}
+      displacement={display === 'none' ? displacement : undefined} resultModel={model} slabGrid={slabGrid}
+      appliedCase={forms.includes('memberLoads') && showAppliedLoads ? appliedCaseId : undefined} appliedMode={appliedMode} reactionView={forms.includes('reactions') ? reactionView : undefined} viewNonce={nonce[win]}
       onLegend={win === (show3d ? 0 : 1) ? setLegend : undefined} opts={vopts} theme={theme} ratios={ratios} colors={colors}
-      clipZ={win === 1 ? pz : null} mode={mode === 'select' ? 'select' : 'draw'} onPoint={onPoint} drawStart={drawStart}
+      clipZ={win === 1 ? pz : null} mode={mode === 'select' && !(pickAppliedSlab && win === 1) ? 'select' : 'draw'} onPoint={onPoint} drawStart={drawStart}
       onHover={setHover} onActivate={() => setActive(win)} selectedNodes={selNodes} onSelectNode={onPickNode} />
   );
   const status = mode === 'beam' ? (drawStart ? 'วาดคาน: คลิกจุดถัดไป (ต่อเนื่อง) · Esc เพื่อจบ' : 'วาดคาน: คลิกจุดแรกบน node หรือกริดในหน้าต่างแปลน')
@@ -792,6 +819,10 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
         {imported && ops.map((o, i) => <div key={i} className="dim" style={{ fontSize: 13 }}>{i + 1}. {o.op}</div>)}
       </FloatWin>}
       {forms.includes('materials') && <FloatWin title="วัสดุ · มาตรฐาน · น้ำหนัก" onClose={() => closeForm('materials')} x={120} y={120} width={400}><MaterialsPanel params={params} set={set} model={full} /></FloatWin>}
+      {forms.includes('memberLoads') && <FloatWin title="โหลดรายคานและพื้น" onClose={() => closeForm('memberLoads')} x={70} y={108} width={460}>
+        <MemberLoads model={full} level={pz} target={loadTarget} mode={appliedMode} caseId={appliedCaseId} show={showAppliedLoads}
+          onTarget={setLoadTarget} onMode={(kind) => showMemberLoads(kind)} onCase={setAppliedCase} onShow={setShowAppliedLoads} onApply={addOp} />
+      </FloatWin>}
       {forms.includes('roof') && <FloatWin title="โครงหลังคาจั่ว" onClose={() => closeForm('roof')} x={130} y={108} width={470}>
         <NumField label="ยกสันหลังคาจากชั้นบนสุด (0 = เอาออก)" unit="m" value={params.gableRise ?? 0} min={0} max={20} onChange={(value) => set('gableRise', value)} />
         <p className="warn" style={{ margin: 0 }}>จันทันต่อกับแนวเสาริมทั้งสองด้าน สันวิ่งแนว X และใช้หน้าตัดคานของอาคาร โปรแกรมยังไม่สร้างโหลดมุง แรงลมบนหลังคา หรือมวลแผ่นดินไหวหลังคาให้</p>

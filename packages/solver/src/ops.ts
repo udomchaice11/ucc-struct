@@ -30,6 +30,8 @@ export type Op =
   | { op: 'addMember'; kind: 'beam' | 'column'; p1: [number, number, number]; p2: [number, number, number]; size: [number, number] }
   /** Uniform line load on members, kN/m, global Z (negative = downwards) */
   | { op: 'lineLoad'; members: string[]; case: string; w: number }
+  | { op: 'assignFrameLoad'; member: string; case: string; w: number }
+  | { op: 'assignSlabLoad'; slab: string; case: string; q: number }
   /** Joint restraints UX UY UZ RX RY RZ; null removes the support */
   | { op: 'support'; nodes: string[]; fix: Fix6 | null }
   /** Slab panel on level z; its weight, SDL and LL go to the edge beams (kN/m², thickness m) */
@@ -373,13 +375,18 @@ export function applyOps(base: Model, ops: Op[]): { model: Model; warnings: stri
         const x0 = Math.min(geometry.x0, geometry.x1), x1 = Math.max(geometry.x0, geometry.x1), y0 = Math.min(geometry.y0, geometry.y1), y1 = Math.max(geometry.y0, geometry.y1);
         if (x1 - x0 < 0.1 || y1 - y0 < 0.1) { warnings.push('พื้นเล็กเกินไป'); break; }
         if (previous) m.memberLoads = m.memberLoads.filter((load) => load.src !== previous.id);
-        const panel: SlabPanel = { id, story, x0, y0, x1, y1, z: geometry.z, type: o.type, thickness: o.t, dead: 24 * o.t + o.sdl, live: o.ll, sdl: o.sdl, cases: cs, continuous: [false, false, false, false] };
+        const panel: SlabPanel = { id, story, x0, y0, x1, y1, z: geometry.z, type: o.type, thickness: o.t, dead: 24 * o.t + o.sdl, live: o.ll, sdl: o.sdl, cases: cs, extraLoads: previous?.extraLoads, continuous: [false, false, false, false] };
         const missing = new Set<string>();
         for (const [q, c] of [[24 * o.t, cs.dead], [o.sdl, cs.sdl], [o.ll, cs.live]] as [number, string][]) {
           if (!(q > 0)) continue;
           const r = panelEdgeLoads(m, panel, q, c, id);
           m.memberLoads.push(...r.loads);
           r.missing.forEach((e) => missing.add(e));
+        }
+        for (const [caseId, q] of Object.entries(panel.extraLoads ?? {})) {
+          const entry = panelEdgeLoads(m, panel, q, caseId, id);
+          m.memberLoads.push(...entry.loads.map((load) => ({ ...load, assignment: 'slab' as const })));
+          entry.missing.forEach((edge) => missing.add(edge));
         }
         if (missing.size) warnings.push(`พื้น ${id}: ขอบ ${[...missing].join(', ')} ไม่มีคานรองรับครบ น้ำหนักส่วนนั้นไม่ถูกถ่ายลงโครงสร้าง`);
         // continuity with panels sharing an edge on the same level
@@ -398,6 +405,37 @@ export function applyOps(base: Model, ops: Op[]): { model: Model; warnings: stri
         const ids = new Set(o.ids);
         m.meta = { ...m.meta, slabs: (m.meta?.slabs ?? []).filter((p) => !ids.has(p.id)) };
         m.memberLoads = m.memberLoads.filter((l) => !l.src || !ids.has(l.src));
+        break;
+      }
+      case 'assignFrameLoad': {
+        if (!has(o.member) || !m.cases.some((item) => item.id === o.case) || !Number.isFinite(o.w)) {
+          warnings.push('ไม่พบคานหรือ Load Case หรือค่าโหลดไม่ถูกต้อง');
+          break;
+        }
+        m.memberLoads = m.memberLoads.filter((load) => !(load.assignment === 'frame' && load.member === o.member && load.case === o.case));
+        if (o.w !== 0) m.memberLoads.push({ member: o.member, case: o.case, dir: 'GZ', w: o.w, assignment: 'frame' });
+        break;
+      }
+      case 'assignSlabLoad': {
+        const panel = m.meta?.slabs?.find((item) => item.id === o.slab);
+        if (!panel || panel.type === 'cantilever' || !m.cases.some((item) => item.id === o.case) || !Number.isFinite(o.q) || o.q < 0) {
+          warnings.push('ไม่พบพื้นหรือ Load Case ที่รองรับ หรือค่าโหลดพื้นไม่ถูกต้อง');
+          break;
+        }
+        const type = panel.type === 'plank'
+          ? (panel.x1 - panel.x0 <= panel.y1 - panel.y0 ? 'one-way-x' : 'one-way-y')
+          : panel.type;
+        const { loads, missing } = panelEdgeLoads(m, { ...panel, type }, o.q, o.case, panel.id);
+        if (o.q && missing.length) {
+          warnings.push(`พื้น ${panel.id}: ขอบ ${missing.join(', ')} ไม่มีคานรับครบ จึงยังไม่ได้เปลี่ยนโหลด`);
+          break;
+        }
+        m.memberLoads = m.memberLoads.filter((load) => !(load.assignment === 'slab' && load.src === panel.id && load.case === o.case));
+        m.memberLoads.push(...loads.map((load) => ({ ...load, assignment: 'slab' as const })));
+        const extraLoads = { ...panel.extraLoads };
+        if (o.q) extraLoads[o.case] = o.q;
+        else delete extraLoads[o.case];
+        panel.extraLoads = extraLoads;
         break;
       }
       case 'lineLoad':

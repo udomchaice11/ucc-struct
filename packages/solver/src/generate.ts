@@ -215,7 +215,7 @@ export function generateBuilding(raw: BuildingParams): Model {
         slabs.push({
           id: slabId, story: storyName(k), x0: xs[i], y0: ys[j], x1: xs[i + 1], y1: ys[j + 1], z: zs[k],
           type: p.slab.type === 'plank' ? 'plank' : type, thickness: slabT,
-          topping: p.slab.type === 'plank' ? p.slab.topping : undefined, dead: slabDead + p.sdl, live: ql,
+          topping: p.slab.type === 'plank' ? p.slab.topping : undefined, dead: slabDead + p.sdl, sdl: p.sdl, live: ql,
           continuous: [i > 0 || p.cantilever.xNeg > 0, i < nx - 1 || p.cantilever.xPos > 0, j > 0 || p.cantilever.yNeg > 0, j < ny - 1 || p.cantilever.yPos > 0],
         });
       }
@@ -242,7 +242,7 @@ export function generateBuilding(raw: BuildingParams): Model {
         }
       }
       for (let q = first; q < memberLoads.length; q++) memberLoads[q].src = `S-CANT${ct.n.join('')}-${storyName(k)}`;
-      slabs.push({ id: `S-CANT${ct.n.join('')}-${storyName(k)}`, story: storyName(k), x0: ct.x0, y0: ct.y0, x1: ct.x1, y1: ct.y1, z: zs[k], type: 'cantilever', postTensioned: p.slab.type === 'post-tensioned' || undefined, thickness: slabT, dead: slabDead + p.sdl, live: ql, continuous: [false, false, false, false] });
+      slabs.push({ id: `S-CANT${ct.n.join('')}-${storyName(k)}`, story: storyName(k), x0: ct.x0, y0: ct.y0, x1: ct.x1, y1: ct.y1, z: zs[k], type: 'cantilever', postTensioned: p.slab.type === 'post-tensioned' || undefined, thickness: slabT, dead: slabDead + p.sdl, sdl: p.sdl, live: ql, continuous: [false, false, false, false] });
     }
     // Masonry walls of the story above sit on this level's beams
     if (k < nStory && p.wall.where !== 'none' && p.wall.load > 0) {

@@ -355,7 +355,9 @@ export function designSlab(model: Model, p: SlabPanel): SlabDesign {
   }
   const notes: string[] = ['วิธีประมาณ: แบ่งน้ำหนักแบบ Grashoff และสัมประสิทธิ์โมเมนต์แบบทางเดียว ใช้ตรวจเบื้องต้น จะแทนด้วย FEM แผ่นพื้นในเฟสถัดไป'];
   const beamB = (model.sections.find((s) => s.id === 'BEAM')?.shape?.b ?? 0.3);
-  let status: Status = 'ok';
+  const hasExtraLoads = Object.keys(p.extraLoads ?? {}).length > 0;
+  let status: Status = hasExtraLoads ? 'warn' : 'ok';
+  if (hasExtraLoads) notes.unshift('โหลดพื้นรายแผงที่กำหนดเพิ่มรวมในการวิเคราะห์คานแล้ว ต้องนำไปตรวจออกแบบพื้นแยก');
   const coef = (c0: boolean, c1: boolean) => ({ pos: c0 && c1 ? 1 / 16 : c0 || c1 ? 1 / 14 : 1 / 8, neg: c0 || c1 ? 1 / 10 : 1 / 24 });
   const [cx0, cx1, cy0, cy1] = p.continuous;
   let short = { neg: 0, pos: 0, bars: '', barsNeg: '' }, long = { neg: 0, pos: 0, bars: '', barsNeg: '' };
