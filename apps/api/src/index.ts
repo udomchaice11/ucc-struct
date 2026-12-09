@@ -276,6 +276,23 @@ async function userCount(env: Env): Promise<number> {
 
 const GEMINI_MAX = 18 * 1024 * 1024;
 
+/**
+ * Gemini generateContent with either kind of Google key: a Gemini API (AI Studio) key, or a
+ * Vertex AI express-mode key (these start with "AQ."). The other endpoint is tried when the first refuses the key.
+ */
+async function gemini(key: string, modelName: string, body: string): Promise<Response> {
+  const model = modelName.replace(/[^a-z0-9.\-]/gi, '');
+  const headers = { 'content-type': 'application/json', 'x-goog-api-key': key };
+  const studio = () => fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, { method: 'POST', headers, body });
+  const vertexModel = model.endsWith('-latest') ? 'gemini-2.5-flash' : model;
+  const vertex = () => fetch(`https://aiplatform.googleapis.com/v1/publishers/google/models/${vertexModel}:generateContent`, { method: 'POST', headers, body });
+  const [first, second] = key.startsWith('AQ.') ? [vertex, studio] : [studio, vertex];
+  const r = await first();
+  if (r.ok || ![400, 401, 403, 404].includes(r.status)) return r;
+  const r2 = await second();
+  return r2.ok ? r2 : r;
+}
+
 async function route(req: Request, env: Env, url: URL): Promise<Response> {
   const path = url.pathname.replace(/\/+$/, '');
   const method = req.method;
@@ -317,12 +334,7 @@ async function route(req: Request, env: Env, url: URL): Promise<Response> {
     if (len > GEMINI_MAX) throw new HttpError(413, 'ไฟล์ใหญ่เกิน 18 MB');
     const body = await req.text();
     if (body.length > GEMINI_MAX) throw new HttpError(413, 'ไฟล์ใหญ่เกิน 18 MB');
-    const model = (env.GEMINI_MODEL ?? 'gemini-flash-latest').replace(/[^a-z0-9.\-]/gi, '');
-    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-goog-api-key': env.GEMINI_API_KEY },
-      body,
-    });
+    const r = await gemini(env.GEMINI_API_KEY, env.GEMINI_MODEL ?? 'gemini-flash-latest', body);
     return new Response(r.body, { status: r.status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } });
   }
 

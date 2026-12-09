@@ -45,6 +45,22 @@ ${SCHEMA}
 params ปัจจุบัน: ${JSON.stringify(params)}`;
 }
 
+/** Gemini API (AI Studio) key or Vertex AI express-mode key ("AQ."): try the matching endpoint first, then the other. */
+async function geminiDirect(key: string, model: string, body: string): Promise<Response> {
+  const headers = { 'content-type': 'application/json', 'x-goog-api-key': key };
+  const m = encodeURIComponent(model);
+  const studio = () => fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent`, { method: 'POST', headers, body });
+  const vm = model.endsWith('-latest') ? 'gemini-2.5-flash' : m;
+  const vertex = () => fetch(`https://aiplatform.googleapis.com/v1/publishers/google/models/${vm}:generateContent`, { method: 'POST', headers, body });
+  const [first, second] = key.startsWith('AQ.') ? [vertex, studio] : [studio, vertex];
+  const r = await first().catch(() => null);
+  if (r && (r.ok || ![400, 401, 403, 404].includes(r.status))) return r;
+  const r2 = await second().catch(() => null);
+  if (r2 && (r2.ok || !r)) return r2;
+  if (r) return r;
+  throw new Error('เชื่อมต่อ Google ไม่ได้');
+}
+
 const toB64 = (buf: ArrayBuffer) => {
   const bytes = new Uint8Array(buf);
   let s = '';
@@ -88,7 +104,7 @@ export default function AiPanel({ backend, serverAi, params, model, imported, on
     try {
       const r = useServer
         ? await fetch('api/ai', { method: 'POST', credentials: 'include', headers: { 'content-type': 'application/json' }, body })
-        : await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(gm)}:generateContent`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': key }, body });
+        : await geminiDirect(key.trim(), gm, body);
       const j = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(j?.error?.message ?? j?.error ?? `HTTP ${r.status}`);
       const out = (j.candidates?.[0]?.content?.parts ?? []).map((p: { text?: string }) => p.text ?? '').join('');
@@ -148,7 +164,7 @@ export default function AiPanel({ backend, serverAi, params, model, imported, on
         <details>
           <summary style={{ cursor: 'pointer', fontSize: 13 }}>ตั้งค่า Gemini API key {key ? '(ตั้งแล้ว)' : ''}</summary>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginTop: 8 }}>
-            <input className="input" type="password" value={key} onChange={(e) => { setKey(e.target.value); try { localStorage.setItem(LS_KEY, e.target.value); } catch { /* storage unavailable */ } }} placeholder="API key จาก aistudio.google.com" aria-label="Gemini API key" autoComplete="off" />
+            <input className="input" type="password" value={key} onChange={(e) => { setKey(e.target.value); try { localStorage.setItem(LS_KEY, e.target.value); } catch { /* storage unavailable */ } }} placeholder="API key (AI Studio หรือ Vertex AI express)" aria-label="Gemini API key" autoComplete="off" />
             <input className="input" value={gm} onChange={(e) => { setGm(e.target.value); try { localStorage.setItem(LS_MODEL, e.target.value); } catch { /* storage unavailable */ } }} aria-label="ชื่อโมเดล Gemini" />
           </div>
           <p className="dim" style={{ margin: '6px 0 0', fontSize: 12.5 }}>คีย์เก็บในเบราว์เซอร์นี้เท่านั้น บนระบบจริงให้ผู้ดูแลตั้ง GEMINI_API_KEY เป็น Secret ใน Cloudflare แทน เพื่อไม่ต้องแจกคีย์ · บัญชีฟรีของ Gemini อาจนำข้อมูลไปพัฒนาโมเดล</p>
