@@ -132,7 +132,7 @@ export default function Wizard({ initial, onClose, onDone }: { initial: Building
           {step < STEPS.length - 1 ? (
             <button className="btn btn-primary" onClick={() => setStep(step + 1)}>ถัดไป<ChevronRight size={16} /></button>
           ) : (
-            <button className="btn btn-primary" title="สร้างแยกจากไฟล์โปรเจกต์เดิม" disabled={!model} onClick={() => onDone(p)}><Check size={16} />สร้างโมเดลและวิเคราะห์</button>
+            <button className="btn btn-primary" title="สร้างแยกจากไฟล์โปรเจกต์เดิม" disabled={!model} onClick={() => onDone(p)}><Check size={16} />สร้างโมเดล</button>
           )}
         </div>
       </div>

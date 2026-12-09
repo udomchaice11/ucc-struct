@@ -120,18 +120,56 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
     : edited.warnings;
   const stories = full.meta?.stories ?? [];
   const pz = planZ ?? stories[Math.min(1, stories.length - 1)]?.z ?? 0;
-  const model = useMemo(() => (runDim === 'XY' ? floorModel(full, pz) : full), [full, runDim, pz]);
-  const [completedRun, setCompletedRun] = useState<{ model: Model; reply: AnalysisReply } | null>(null);
-  const limitError = model.nodes.length > MAX_NODES
-    ? `โมเดลที่เลือกมี ${model.nodes.length} node เกินเพดาน ${MAX_NODES} จุด ให้ลดขนาดโมเดลหรือเลือกวิเคราะห์แบบ XY ทีละชั้น`
-    : null;
+  const analysisLevel = runDim === 'XY' ? pz : null;
+  const model = useMemo(() => analysisLevel == null ? full : floorModel(full, analysisLevel), [full, analysisLevel]);
+  type RunRequest = { source: Model; dimension: '3D' | 'XY'; level: number };
+  const [requestedRun, setRequestedRun] = useState<RunRequest | null>(null);
+  const [completedRun, setCompletedRun] = useState<{ request: RunRequest; reply: AnalysisReply } | null>(null);
+  const currentRun = requestedRun?.source === full && requestedRun.dimension === runDim
+    && (runDim === '3D' || requestedRun.level === pz) ? requestedRun : null;
+  const resetAnalysis = () => {
+    setRequestedRun(null);
+    setCompletedRun(null);
+    setDesignOn(false);
+    setDisplay('none');
+    setReport(false);
+  };
+  const runAnalysis = (dimension: '3D' | 'XY') => {
+    resetAnalysis();
+    setRunDim(dimension);
+    setRequestedRun({ source: full, dimension, level: pz });
+  };
   useEffect(() => {
-    if (limitError) return;
+    if (requestedRun && !currentRun) {
+      setRequestedRun(null);
+      setCompletedRun(null);
+      setDesignOn(false);
+      setDisplay('none');
+      setReport(false);
+    }
+  }, [currentRun, requestedRun]);
+
+  useEffect(() => {
+    if (!currentRun) return;
+    if (model.nodes.length > MAX_NODES) {
+      setCompletedRun({ request: currentRun, reply: { ok: false, error: `โมเดลมี ${model.nodes.length} จุดต่อ เกินเพดาน ${MAX_NODES} จุด ลองรันแบบ XY ทีละชั้น` } });
+      return;
+    }
     let worker: Worker | undefined;
-    const finish = (reply: AnalysisReply) => {
-      setCompletedRun({ model, reply });
+    let active = true;
+    const stop = () => {
+      active = false;
+      window.clearTimeout(timeout);
       worker?.terminate();
     };
+    const finish = (reply: AnalysisReply) => {
+      if (!active) return;
+      stop();
+      setCompletedRun({ request: currentRun, reply });
+    };
+    const timeout = window.setTimeout(() => finish({
+      ok: false, error: 'การวิเคราะห์ใช้เวลาเกิน 90 วินาที ระบบหยุดรอบนี้แล้ว ลองรันใหม่หรือลองแบบ XY ทีละชั้น',
+    }), 90_000);
     try {
       worker = new Worker(new URL('../lib/analysis.worker.ts', import.meta.url), { type: 'module' });
       worker.onmessage = ({ data }: MessageEvent<AnalysisReply>) => finish(data);
@@ -141,15 +179,17 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
     } catch (error) {
       finish({ ok: false, error: error instanceof Error ? error.message : String(error) });
     }
-    return () => worker?.terminate();
-  }, [limitError, model]);
-  const reply = completedRun?.model === model ? completedRun.reply : null;
-  const analysisError = limitError ?? (reply?.ok === false ? reply.error : null);
-  const analysisPending = !limitError && !reply;
-  const a = !limitError && reply?.ok ? reply.a : null;
-  // Design runs only after the user starts it (Design › Start Design), then follows every model change
+    return stop;
+  }, [currentRun, model]);
+  const reply = currentRun && completedRun?.request === currentRun ? completedRun.reply : null;
+  const analysisError = reply?.ok === false ? reply.error : null;
+  const analysisPending = !!currentRun && !reply;
+  const a = reply?.ok ? reply.a : null;
   const ds = useMemo(() => (designOn && a ? designAll(model, a) : null), [designOn, a, model]);
-  const startDesign = () => { setDesignOn(true); setDisplay('design'); setSide(true); setSelected([]); setSelNodes([]); };
+  const startDesign = () => {
+    if (!a) { setToast('กด Run และรอผลวิเคราะห์ของโมเดลปัจจุบันก่อนออกแบบ'); return; }
+    setDesignOn(true); setDisplay('design'); setSide(true); setSelected([]); setSelNodes([]);
+  };
   const rid = a && !(a.combos[resId] || a.cases[resId]) ? (model.combos[0]?.id ?? model.cases[0]?.id ?? '') : resId;
   const result = a ? a.combos[rid] ?? a.cases[rid] ?? null : null;
   const ratios = useMemo(() => {
@@ -191,7 +231,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
     setOps(next);
     setDialog(null);
     if (['divide', 'merge', 'delete', 'columnOnBeam'].includes(o.op)) setSelected([]);
-    setToast(w.length > edited.warnings.length ? w[w.length - 1] : designOn ? 'แก้ไขโมเดลแล้ว · วิเคราะห์และออกแบบใหม่อัตโนมัติ' : 'แก้ไขโมเดลแล้ว · วิเคราะห์ใหม่อัตโนมัติ');
+    setToast(w.length > edited.warnings.length ? w[w.length - 1] : 'แก้ไขโมเดลแล้ว · กด Run เพื่อวิเคราะห์ใหม่');
   };
   const undo = () => { if (ops.length) { setOps(ops.slice(0, -1)); setToast('ย้อนกลับรายการล่าสุดแล้ว'); } };
   const save = async () => {
@@ -478,10 +518,11 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
       { label: 'กลุ่มออกแบบ (mark B1, C1)…', run: () => setDialog('designGroup'), disabled: none },
     ] },
     { label: 'Analyze', items: [
-      { label: 'รัน 3D ทั้งอาคาร', icon: <Box size={14} />, checked: !xy, run: () => setRunDim('3D') },
-      { label: 'รัน XY เฉพาะพื้นชั้นที่แสดง', icon: <Grid3x3 size={14} />, checked: xy, run: () => setRunDim('XY') },
+      { label: 'รัน 3D ทั้งอาคาร', icon: <Box size={14} />, checked: !xy, run: () => runAnalysis('3D') },
+      { label: 'รัน XY เฉพาะพื้นชั้นที่แสดง', icon: <Grid3x3 size={14} />, checked: xy, run: () => runAnalysis('XY') },
       { sep: true },
-      { label: 'ผลวิเคราะห์ · drift · แรงปฏิกิริยา…', run: () => openForm('analysis') },
+      { label: analysisPending ? 'ยกเลิกการวิเคราะห์' : 'ล้างผลวิเคราะห์', run: resetAnalysis, disabled: !currentRun },
+      { label: 'ผลวิเคราะห์ · drift · แรงปฏิกิริยา…', run: () => openForm('analysis'), disabled: !a },
       { label: 'ตรวจสอบด้วยมือ (Hand check)…', run: () => openForm('checks'), disabled: !a },
       { label: 'Benchmark เทียบผลเฉลย…', run: () => openForm('bench') },
     ] },
@@ -491,9 +532,9 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
       { label: 'ผลของ', items: [...model.combos.map((c) => ({ label: `${c.id} · ${c.name}`, checked: rid === c.id, run: () => setResId(c.id) })), { sep: true }, ...model.cases.map((c) => ({ label: c.id, checked: rid === c.id, run: () => setResId(c.id) }))] },
     ] },
     { label: 'Design', items: [
-      { label: 'รันออกแบบ (Start Design)', icon: <Ruler size={14} />, run: startDesign, checked: designOn },
+      { label: 'รันออกแบบ (Start Design)', icon: <Ruler size={14} />, run: startDesign, checked: designOn, disabled: !a },
       { label: 'ปิดผลออกแบบ', run: () => setDesignOn(false), disabled: !designOn },
-      { label: 'ผลออกแบบ · ตารางกลุ่มออกแบบ (B1, C1)…', run: () => { startDesign(); openForm('design'); } },
+      { label: 'ผลออกแบบ · ตารางกลุ่มออกแบบ (B1, C1)…', run: () => { startDesign(); openForm('design'); }, disabled: !a },
       { label: 'รายการคำนวณ', icon: <FileText size={14} />, run: () => setReport(true), disabled: !ds },
       { sep: true },
       { label: 'UCC Design · ส่งกลุ่มออกแบบ ชิ้นที่เลือก และฐานรากของจุดรองรับที่เลือก', run: () => sendToDesign() },
@@ -555,7 +596,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
         <span className="mute">— {imported ? imported.name : params.name}{imported && <span className="chip" style={{ marginLeft: 8, height: 22 }}>นำเข้า</span>}</span>
         <span style={{ flex: 1 }} />
         {a ? <span className="chip ok" style={{ height: 24 }}><span className="dot" />{xy ? `XY · ${storyName}` : '3D'} · <span className="num">{a.stats.equations}</span> สมการ · <span className="num">{fmt(a.stats.ms + (ds?.ms ?? 0), 0)} ms</span></span>
-          : <span className={`chip ${analysisPending ? 'acc' : 'bad'}`} style={{ height: 24 }}><span className="dot" />{analysisPending ? 'กำลังวิเคราะห์' : 'วิเคราะห์ไม่ได้'}</span>}
+          : <span className={`chip ${analysisError ? 'bad' : 'acc'}`} style={{ height: 24 }}><span className="dot" />{analysisPending ? 'กำลังวิเคราะห์' : analysisError ? 'วิเคราะห์ไม่ได้' : 'รอกด Run'}</span>}
         <span className={`chip ${backend === 'server' ? 'acc' : 'warn'}`} style={{ height: 24 }}>{backend === 'server' ? 'Cloudflare' : 'โหมดสาธิต'}</span>
         <button className="icon-btn" style={{ width: 30, height: 28 }} onClick={() => setTheme(theme === 'light' ? 'dark' : 'light')} aria-label="สลับโหมดสว่าง/มืด" title="สลับโหมดสว่าง/มืด">{theme === 'light' ? <Moon size={16} /> : <Sun size={16} />}</button>
         <span title={`${user.name}`} style={{ width: 26, height: 26, borderRadius: '50%', background: 'var(--acc-soft)', color: 'var(--acc)', display: 'grid', placeItems: 'center', fontWeight: 600, fontSize: 13 }}>{user.name.slice(0, 1)}</span>
@@ -567,12 +608,13 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
         <Tb icon={<Save size={16} />} title="บันทึก" onClick={save} />
         <Tb icon={<Undo2 size={16} />} title="ย้อนกลับ" onClick={undo} disabled={!ops.length} />
         <span className="tb-sep" />
-        <Tb icon={<Play size={16} />} label="3D" title="รัน 3D ทั้งอาคาร" pressed={!xy} onClick={() => setRunDim('3D')} />
-        <Tb icon={<Play size={16} />} label="XY" title="รันเฉพาะพื้นชั้นที่แสดง" pressed={xy} onClick={() => setRunDim('XY')} />
+        <Tb icon={<Play size={16} />} label="Run 3D" title="รัน 3D ทั้งอาคาร" onClick={() => runAnalysis('3D')} />
+        <Tb icon={<Play size={16} />} label="Run XY" title="รันเฉพาะพื้นชั้นที่แสดง" onClick={() => runAnalysis('XY')} />
+        {currentRun && <Tb icon={analysisPending ? <Square size={14} /> : <Trash2 size={14} />} label={analysisPending ? 'ยกเลิก' : 'ล้างผล'} title={analysisPending ? 'ยกเลิกการวิเคราะห์' : 'ล้างผลวิเคราะห์'} onClick={resetAnalysis} />}
         <select className="tb-select" aria-label="ชั้นในหน้าต่างแปลนและการรัน XY" value={pz} onChange={(e) => setPlanZ(parseFloat(e.target.value))}>
           {stories.slice(1).map((s) => <option key={s.name} value={s.z}>{s.name} +{fmt(s.z, 2)}</option>)}
         </select>
-        <button className={`tb ${designOn ? '' : 'tb-primary'}`} aria-pressed={designOn} title="รันออกแบบเหล็กเสริม (Start Design) · ผลอยู่ที่แผงด้านขวาและ Design › ผลออกแบบ" onClick={startDesign}><Ruler size={16} /><span>ออกแบบ</span></button>
+        <button className={`tb ${designOn ? '' : 'tb-primary'}`} aria-pressed={designOn} disabled={!a} title="รันออกแบบเหล็กเสริม (Start Design) · ผลอยู่ที่แผงด้านขวาและ Design › ผลออกแบบ" onClick={startDesign}><Ruler size={16} /><span>ออกแบบ</span></button>
         <Tb icon={<FileText size={16} />} title="รายการคำนวณ" onClick={() => setReport(true)} disabled={!ds} />
         <span className="tb-sep" />
         {(['3d', 'top', 'front', 'side'] as ViewPreset[]).map((v) => <Tb key={v} icon={null} label={{ '3d': '3-d', top: 'xy', front: 'xz', side: 'yz' }[v]} title={`มุมมอง ${v} ในหน้าต่างที่เลือก`} pressed={views[active] === v} onClick={() => goView(v)} />)}
@@ -649,7 +691,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
         {side && (
           <aside className="sidepanel" aria-label="ข้อมูลชิ้นส่วน">
             <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: -6 }}><button className="icon-btn" style={{ width: 26, height: 26 }} onClick={() => setSide(false)} aria-label="ปิดแผงข้อมูล" title="ปิดแผงข้อมูล"><PanelRight size={15} /></button></div>
-            <Inspector model={model} result={result} design={ds} selected={selected} onSelect={setSelected} units={units} selectedNodes={selNodes} onSelectNodes={setSelNodes} onDesign={startDesign} />
+            <Inspector model={model} result={result} design={ds} selected={selected} onSelect={setSelected} units={units} selectedNodes={selNodes} onSelectNodes={setSelNodes} onDesign={a ? startDesign : undefined} />
           </aside>
         )}
       </div>
@@ -740,7 +782,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
         <ol style={{ margin: 0, paddingLeft: 20, display: 'flex', flexDirection: 'column', gap: 8, fontSize: 14 }}>
           <li><strong>สร้างโมเดล</strong> · เริ่มแก้อาคารตั้งต้นได้จาก Define หรือเลือกอาคารตัวอย่างจาก File › วิซาร์ดและอาคารตัวอย่าง</li>
           <li><strong>ปรับโมเดล</strong> · Define › Grid &amp; Stories, Draw วาดคาน เสา พื้น, Assign จุดรองรับ คานลดระดับ น้ำหนัก</li>
-          <li><strong>ดูผลวิเคราะห์</strong> · โปรแกรมวิเคราะห์ใหม่ทุกครั้งที่แก้ เลือก Deformed, M3, V2 บนแถบเครื่องมือ · คลิกชิ้นส่วนหรือจุดต่อเพื่อดูแรง</li>
+          <li><strong>ดูผลวิเคราะห์</strong> · กด Run หลังสร้างหรือแก้โมเดล แล้วเลือก Deformed, M3, V2 บนแถบเครื่องมือ · คลิกชิ้นส่วนหรือจุดต่อเพื่อดูแรง</li>
           <li><strong>ออกแบบ</strong> · กดปุ่ม "ออกแบบ" บนแถบเครื่องมือ แล้วดูชิ้นส่วนวิกฤตและเหล็กเสริม · รวมชิ้นเป็น mark B1, C1 ได้ที่ Assign</li>
           <li><strong>ตรวจและส่งงาน</strong> · Analyze › ตรวจสอบด้วยมือ, File › รายการคำนวณ, File › Export</li>
         </ol>
@@ -767,6 +809,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
         <div className="glass fadein" role="alert" style={{ position: 'fixed', left: '50%', top: '45%', transform: 'translate(-50%,-50%)', maxWidth: 460, padding: 20, zIndex: 40 }}>
           <h3 style={{ fontSize: 16, color: 'var(--bad)', marginBottom: 6 }}>วิเคราะห์ไม่ได้</h3>
           <p style={{ margin: 0 }}>{analysisError}</p>
+          <button className="btn" style={{ marginTop: 12 }} onClick={resetAnalysis}>ปิดและล้างผล</button>
           {ops.length > 0 && <button className="btn" style={{ marginTop: 12 }} onClick={undo}><Undo2 size={16} />ย้อนกลับการแก้ไขล่าสุด</button>}
         </div>
       )}
@@ -785,7 +828,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
         setWizard(false);
         setRunDim('3D');
         setPlanZ(null);
-        setToast('สร้างโมเดลใหม่แล้ว · กำลังวิเคราะห์');
+        setToast('สร้างโมเดลใหม่แล้ว · กด Run เพื่อวิเคราะห์');
       }} />}
       {report && a && ds && <Report model={model} params={params} a={a} ds={ds} ops={ops} warnings={warnings} engineer={user.name} onClose={() => setReport(false)} />}
       {toast && <div className="toast glass fadein" role="status" style={{ top: 112 }}>{toast}</div>}
