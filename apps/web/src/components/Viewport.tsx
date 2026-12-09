@@ -6,17 +6,20 @@ import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeome
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 import { CSS2DObject, CSS2DRenderer } from 'three/examples/jsm/renderers/CSS2DRenderer.js';
 import { memberEnds, memberExtreme, memberStations, memberStress, type ForceKey, type LoadResult, type Model, type Stations } from '@udomstr/solver';
+import { fmt } from '../lib/format';
+import { UNIT_SYS, unitOf, type UnitSys } from '../lib/units';
 import { heat, hex, ratioColor } from '../lib/colormap';
 
 export type Display = 'none' | 'deformed' | 'stress' | 'design' | ForceKey;
 export type ViewPreset = '3d' | 'top' | 'front' | 'side';
 export interface Legend { min: number; max: number; key: ForceKey | 'stress' | 'design' | 'defl' }
-export interface ViewOpts { extrude: boolean; shrink: boolean; grid: boolean; stories: boolean; axes: boolean; slabs: boolean; memberLabels?: boolean; slabLoadPaths?: boolean }
-export const defaultViewOpts: ViewOpts = { extrude: false, shrink: false, grid: true, stories: true, axes: true, slabs: true, memberLabels: true, slabLoadPaths: true };
+export interface ViewOpts { extrude: boolean; shrink: boolean; grid: boolean; stories: boolean; axes: boolean; slabs: boolean; memberLabels?: boolean; slabLoadPaths?: boolean; forceValues?: boolean }
+export const defaultViewOpts: ViewOpts = { extrude: false, shrink: false, grid: true, stories: true, axes: true, slabs: true, memberLabels: true, slabLoadPaths: true, forceValues: true };
 
 export interface ViewportProps {
   model: Model;
   result: LoadResult | null;
+  units?: UnitSys;
   display: Display;
   scale?: number;
   selected?: string[];
@@ -305,6 +308,7 @@ class Ctl {
   update(props: ViewportProps) {
     const prev = this.props;
     this.props = props;
+    this.controls.enableRotate = props.clipZ == null;
     const theme = props.theme ?? 'light';
     if (theme !== this.theme || !prev) {
       this.theme = theme;
@@ -333,7 +337,7 @@ class Ctl {
       this.stations.clear();
       if (result) for (const m of model.members) this.stations.set(m.id, memberStations(model, result, m.id, 15, true));
     }
-    const sig = [model, result, props.display, props.scale, (props.selected ?? []).join('|'), props.focusZ, opts.extrude, opts.shrink, opts.slabs, opts.memberLabels, opts.slabLoadPaths, theme, props.ratios, props.colors, props.clipZ, (props.drawStart ?? []).join(','), (props.selectedNodes ?? []).join('|')];
+    const sig = [model, result, props.display, props.scale, (props.selected ?? []).join('|'), props.focusZ, opts.extrude, opts.shrink, opts.slabs, opts.memberLabels, opts.slabLoadPaths, opts.forceValues, props.units, theme, props.ratios, props.colors, props.clipZ, (props.drawStart ?? []).join(','), (props.selectedNodes ?? []).join('|')];
     if (this.lastSig && sig.every((v, i) => v === this.lastSig![i])) return;
     this.lastSig = sig;
     this.buildDynamic(opts);
@@ -723,23 +727,41 @@ class Ctl {
       this.props.onLegend?.({ min: 0, max: dmax * 1000, key: 'defl' });
     }
 
-    if (key && gmax > 0) {
-      const k = (this.size * 0.12 * scale) / gmax;
+    if (key) {
+      const planZ = this.props.clipZ;
+      const units = this.props.units ?? 'kN';
+      const showValues = opts.forceValues && !this.props.hero;
+      const visibleMembers = model.members.filter((m) => this.visible(m));
+      const showAllValues = visibleMembers.length <= 150 && (planZ != null || visibleMembers.length <= 60);
+
+      const k = (this.size * 0.12 * scale) / (gmax || 1);
       const tri: number[] = [], tcol: number[] = [], edge: number[] = [], ecol: number[] = [];
       const pos3 = hex(P.pos), neg3 = hex(P.neg);
       const axis = key === 'M3' || key === 'V2' || key === 'N' ? 1 : 2;
       const sign = key === 'M3' ? -1 : 1;
-      for (const m of model.members) {
+      for (const m of visibleMembers) {
         const st = this.stations.get(m.id);
-        if (!st || !this.visible(m)) continue;
+        if (!st) continue;
         const nb = nodes.get(m.j)!;
         const a = { x: st.origin[0], y: st.origin[1], z: st.origin[2] };
         if (!inFocus(nodes.get(m.i)!.z, nb.z)) continue;
         const R = st.R;
-        const dir = [R[axis * 3], R[axis * 3 + 1], R[axis * 3 + 2]];
+        const spanXY = Math.hypot(R[0], R[1]);
+        const dir = planZ != null && spanXY > 1e-9
+          ? [-R[1] / spanXY, R[0] / spanXY, 0]
+          : [R[axis * 3], R[axis * 3 + 1], R[axis * 3 + 2]];
         const vals = st[key];
-        const Pp = (q: number) => [a.x + R[0] * st.s[q], a.y + R[1] * st.s[q], a.z + R[2] * st.s[q]];
+        const Pp = (q: number) => [a.x + R[0] * st.s[q], a.y + R[1] * st.s[q], planZ ?? a.z + R[2] * st.s[q]];
         const Q = (q: number) => { const p = Pp(q); const o = sign * vals[q] * k; return [p[0] + dir[0] * o, p[1] + dir[1] * o, p[2] + dir[2] * o]; };
+        const pointOnly = planZ != null && spanXY <= 1e-9;
+        if (showValues && vals.length && (showAllValues || selected.has(m.id))) {
+          const peak = vals.reduce((best, value, i) => Math.abs(value) > Math.abs(vals[best]) ? i : best, 0);
+          const [x, y, z] = pointOnly ? [nb.x, nb.y, planZ] : Q(peak);
+          const label = this.tag(`${key} ${fmt(vals[peak] * UNIT_SYS[units].f, UNIT_SYS[units].d)} ${unitOf(units, key)}`, x, y, z!, 'force-value-tag');
+          label.element.title = `${m.id} · x = ${fmt(st.s[peak], 2)} m`;
+          this.dyn.add(label);
+        }
+        if (pointOnly || gmax === 0) continue;
         for (let q = 0; q < vals.length - 1; q++) {
           const p0 = Pp(q), p1 = Pp(q + 1), q0 = Q(q), q1 = Q(q + 1);
           const c0 = vals[q] >= 0 ? pos3 : neg3, c1 = vals[q + 1] >= 0 ? pos3 : neg3;

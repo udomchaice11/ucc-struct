@@ -219,3 +219,5 @@ button.chip { cursor: pointer; height: 32px; }
 .narrow-note { display: none; }
 @media (max-width: 760px) { .narrow-note { display: block; position: fixed; inset: auto 8px 34px 8px; z-index: 90; } }
 @media (max-width: 1000px) { .sidepanel { width: 270px; } }
+
+.force-value-tag { padding: 1px 4px; border: 1px solid var(--line2); border-radius: 4px; color: var(--ink); background: var(--panel-solid); font: 500 10px var(--mono); white-space: nowrap; transform: translateY(10px); pointer-events: none; }

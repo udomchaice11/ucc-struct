@@ -38,7 +38,7 @@ const START_SEEN = 'ucc.start.seen';
 const PALETTE = ['#2f7fe0', '#e8613c', '#2f9e63', '#6d4ae0', '#e2a52b', '#2fa3a0', '#c2410c', '#64748b', '#d946ef', '#0ea5e9'];
 const DISPLAYS: { id: Display; label: string }[] = [
   { id: 'none', label: 'Undeformed' }, { id: 'deformed', label: 'Deformed' }, { id: 'stress', label: 'Stress' },
-  { id: 'M3', label: 'M3' }, { id: 'V2', label: 'V2' }, { id: 'T', label: 'T' }, { id: 'M2', label: 'M2' }, { id: 'N', label: 'N' }, { id: 'design', label: 'Design ratio' },
+  { id: 'M3', label: 'M3' }, { id: 'V2', label: 'V2' }, { id: 'V3', label: 'V3' }, { id: 'T', label: 'T' }, { id: 'M2', label: 'M2' }, { id: 'N', label: 'N' }, { id: 'design', label: 'Design ratio' },
 ];
 
 function Tb({ icon, label, onClick, pressed, disabled, title }: { icon: ReactNode; label?: string; onClick: () => void; pressed?: boolean; disabled?: boolean; title: string }) {
@@ -224,7 +224,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
   };
   const openForm = (f: Form) => setForms((x) => (x.includes(f) ? x : [...x, f]));
   const closeForm = (f: Form) => setForms((x) => x.filter((y) => y !== f));
-  const goView = (v: ViewPreset, win: 0 | 1 = active) => { setViews((p) => (win === 0 ? [v, p[1]] : [p[0], v])); setNonce((n) => (win === 0 ? [n[0] + 1, n[1]] : [n[0], n[1] + 1])); };
+  const goView = (v: ViewPreset, win: 0 | 1 = active) => { if (win === 1 || runDim === 'XY') return; setViews((p) => (win === 0 ? [v, p[1]] : [p[0], v])); setNonce((n) => (win === 0 ? [n[0] + 1, n[1]] : [n[0], n[1] + 1])); };
   const addOp = (o: Op) => {
     const next = [...ops, o];
     const w = applyOps(base, next).warnings;
@@ -529,6 +529,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
     { label: 'Display', items: [
       ...DISPLAYS.map((d) => ({ label: d.label, checked: display === d.id, run: () => (d.id === 'design' && !designOn ? startDesign() : setDisplay(d.id)) })),
       { sep: true },
+      { label: 'ค่าแรงสูงสุดบนชิ้นส่วน', checked: vopts.forceValues, run: () => toggleOpt('forceValues') },
       { label: 'ผลของ', items: [...model.combos.map((c) => ({ label: `${c.id} · ${c.name}`, checked: rid === c.id, run: () => setResId(c.id) })), { sep: true }, ...model.cases.map((c) => ({ label: c.id, checked: rid === c.id, run: () => setResId(c.id) }))] },
     ] },
     { label: 'Design', items: [
@@ -578,7 +579,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
 
   const storyName = stories.find((s) => Math.abs(s.z - pz) < 1e-6)?.name ?? fmt(pz, 2);
   const vp = (win: 0 | 1) => (
-    <Viewport model={model} result={result} display={display} scale={scale} selected={selected} onSelect={onPick} view={views[win]} viewNonce={nonce[win]}
+    <Viewport model={model} result={result} display={display} scale={scale} selected={selected} onSelect={onPick} view={win === 1 || xy ? 'top' : views[win]} units={units} viewNonce={nonce[win] + (xy ? 100000 : 0)}
       onLegend={win === (show3d ? 0 : 1) ? setLegend : undefined} opts={vopts} theme={theme} ratios={ratios} colors={colors}
       clipZ={win === 1 || xy ? pz : null} mode={mode === 'select' ? 'select' : 'draw'} onPoint={onPoint} drawStart={drawStart}
       onHover={setHover} onActivate={() => setActive(win)} selectedNodes={selNodes} onSelectNode={onPickNode} />
@@ -617,7 +618,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
         <button className={`tb ${designOn ? '' : 'tb-primary'}`} aria-pressed={designOn} disabled={!a} title="รันออกแบบเหล็กเสริม (Start Design) · ผลอยู่ที่แผงด้านขวาและ Design › ผลออกแบบ" onClick={startDesign}><Ruler size={16} /><span>ออกแบบ</span></button>
         <Tb icon={<FileText size={16} />} title="รายการคำนวณ" onClick={() => setReport(true)} disabled={!ds} />
         <span className="tb-sep" />
-        {(['3d', 'top', 'front', 'side'] as ViewPreset[]).map((v) => <Tb key={v} icon={null} label={{ '3d': '3-d', top: 'xy', front: 'xz', side: 'yz' }[v]} title={`มุมมอง ${v} ในหน้าต่างที่เลือก`} pressed={views[active] === v} onClick={() => goView(v)} />)}
+        {(['3d', 'top', 'front', 'side'] as ViewPreset[]).map((v) => <Tb key={v} icon={null} label={{ '3d': '3-d', top: 'xy', front: 'xz', side: 'yz' }[v]} title={`มุมมอง ${v} ในหน้าต่างที่เลือก`} disabled={active === 1 || xy} pressed={views[active] === v} onClick={() => goView(v)} />)}
         <Tb icon={<Box size={16} />} label="3-D" title="เปิด/ปิดหน้าต่าง 3-D" pressed={show3d} onClick={toggle3d} />
         <Tb icon={<LayoutGrid size={16} />} label="Plan" title="เปิด/ปิดหน้าต่างแปลน" pressed={showPlan} onClick={togglePlan} />
         <Tb icon={<Layers3 size={16} />} title="แปลนทุกชั้น" onClick={() => openForm('plans')} />
