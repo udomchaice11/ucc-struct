@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  analyze, designSlab, applyOps, defaultBuilding, generateBuilding, findBay, thaiSeismic, dpt1311Pressure, ministerialWind,
+  analyze, designSlab, validPtProfile, applyOps, defaultBuilding, generateBuilding, findBay, thaiSeismic, dpt1311Pressure, ministerialWind,
   designPileCap, defaultPileCap, designMat, defaultMat, equilibriumChecks, memberHandCheck, tributaryChecks, appliedTotals, rcmOrder,
 } from '../src';
 
@@ -200,5 +200,26 @@ describe('Model mass source', () => {
       const sum = after.model.nodalLoads.filter((load) => load.case === caseId).reduce((weight, load) => weight + load.F[direction], 0);
       expect(sum).toBeCloseTo(updated.V);
     }
+  });
+});
+
+describe('PT tendon profile', () => {
+  it('keeps independent X and Y profiles and rejects stations outside the panel envelope', () => {
+    const model = generateBuilding({
+      ...defaultBuilding, slab: { ...defaultBuilding.slab, type: 'post-tensioned', t: 0.24 },
+    });
+    const panel = model.meta!.slabs![0];
+    const profile = [{ station: 0, height: 0.18 }, { station: 0.5, height: 0.06 }, { station: 1, height: 0.18 }];
+    const layout = { system: 'flat-plate', x: { layout: 'banded', tendons: 4, force: 120, profile },
+      y: { layout: 'uniform', tendons: 3, force: 120, profile: [{ station: 0, height: 0.1 }, { station: 1, height: 0.1 }] } } as const;
+    const valid = { ...layout, y: { ...layout.y, profile: [...layout.y.profile] } };
+    expect(validPtProfile(profile, panel.thickness)).toBe(true);
+    expect(validPtProfile([profile[0], { station: 0, height: 0.06 }, profile[2]], panel.thickness)).toBe(false);
+    const result = applyOps(model, [
+      { op: 'ptLayout', slab: panel.id, layout: valid },
+      { op: 'ptLayout', slab: panel.id, layout: { ...valid, x: { ...valid.x, profile: [{ station: 0, height: 0.25 }, profile[2]] } } },
+    ]);
+    expect(result.model.meta!.slabs!.find((slab) => slab.id === panel.id)?.pt).toEqual(valid);
+    expect(result.warnings).toHaveLength(1);
   });
 });

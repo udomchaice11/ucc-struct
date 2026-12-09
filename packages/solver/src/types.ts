@@ -143,13 +143,27 @@ export interface Group {
   members: string[];
 }
 
+export interface PtProfilePoint {
+  /** Distance fraction from the low-coordinate panel edge, from 0 to 1. */
+  station: number;
+  /** Tendon centerline height above the nominal slab soffit, in meters. */
+  height: number;
+}
+
+export interface PtTendonLayout {
+  layout: 'banded' | 'uniform';
+  tendons: number;
+  force: number;
+  profile?: PtProfilePoint[];
+}
+
 export interface PtSlabLayout {
   system: 'flat-plate' | 'flat-slab' | 'band-beam';
   drop?: { x: number; y: number; depth: number };
   capital?: { x: number; y: number; depth: number };
   bandBeam?: { width: number; depth: number };
-  x: { layout: 'banded' | 'uniform'; tendons: number; force: number };
-  y: { layout: 'banded' | 'uniform'; tendons: number; force: number };
+  x: PtTendonLayout;
+  y: PtTendonLayout;
 }
 
 export interface SlabPanel {

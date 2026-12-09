@@ -1,5 +1,6 @@
 import { memberAxes, memberEnds } from './frame';
 import { rectSection, sectionName } from './generate';
+import { validPtProfile } from './ptProfile';
 import { applyMassSource } from './massSource';
 import { panelEdgeLoads } from './slabs';
 import type { Combo, Fix6, Group, LoadCase, MemberDef, MemberLoad, Model, NodeDef, PtSlabLayout, SlabPanel } from './types';
@@ -237,8 +238,10 @@ export function applyOps(base: Model, ops: Op[]): { model: Model; warnings: stri
       case 'massSource': break;
       case 'ptLayout': {
         const slab = m.meta?.slabs?.find((panel) => panel.id === o.slab && panel.type === 'post-tensioned');
-        if (slab) slab.pt = o.layout;
-        else warnings.push(`ไม่พบแผง PT ${o.slab}`);
+        if (!slab) warnings.push(`ไม่พบแผง PT ${o.slab}`);
+        else if ([o.layout.x, o.layout.y].some((axis) => axis.profile && !validPtProfile(axis.profile, slab.thickness))) {
+          warnings.push(`แผง ${o.slab}: Profile ลวดอยู่นอกขอบพื้นหรือตำแหน่งไม่เรียงกัน`);
+        } else slab.pt = o.layout;
         break;
       }
       case 'divide':
@@ -384,6 +387,10 @@ export function applyOps(base: Model, ops: Op[]): { model: Model; warnings: stri
         for (let k = 2; slabs.some((p) => p.id === id); k++) id = `S-${story}-${onLevel + k}`;
         const x0 = Math.min(geometry.x0, geometry.x1), x1 = Math.max(geometry.x0, geometry.x1), y0 = Math.min(geometry.y0, geometry.y1), y1 = Math.max(geometry.y0, geometry.y1);
         if (x1 - x0 < 0.1 || y1 - y0 < 0.1) { warnings.push('พื้นเล็กเกินไป'); break; }
+        if (o.type === 'post-tensioned' && previous?.pt && [previous.pt.x, previous.pt.y].some((axis) => axis.profile && !validPtProfile(axis.profile, o.t))) {
+          warnings.push(`พื้น ${id}: ความหนาใหม่ไม่ครอบคลุม Profile ลวดเดิม กรุณาแก้ระดับลวดก่อน`);
+          break;
+        }
         if (previous) m.memberLoads = m.memberLoads.filter((load) => load.src !== previous.id);
         const panel: SlabPanel = { id, story, x0, y0, x1, y1, z: geometry.z, type: o.type, thickness: o.t, dead: 24 * o.t + o.sdl, live: o.ll, sdl: o.sdl, cases: cs, extraLoads: previous?.extraLoads, pt: o.type === 'post-tensioned' ? previous?.pt : undefined, continuous: [false, false, false, false] };
         const missing = new Set<string>();

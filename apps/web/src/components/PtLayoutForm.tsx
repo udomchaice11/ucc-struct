@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import type { PtSlabLayout, SlabPanel } from '@udomstr/solver';
+import { validPtProfile, type PtSlabLayout, type SlabPanel } from '@udomstr/solver';
+import TendonProfile from './TendonProfile';
 import { NumField, SelectField, Toggle } from './Fields';
 
 const initial: PtSlabLayout = {
@@ -17,7 +18,8 @@ export default function PtLayoutForm({ panel, onApply }: { panel: SlabPanel; onA
   }));
   const valid = [layout.drop, layout.capital].every((item) => !item || [item.x, item.y, item.depth].every((value) => value > 0))
     && (system !== 'band-beam' || !!layout.bandBeam && layout.bandBeam.width > 0 && layout.bandBeam.depth > 0)
-    && [layout.x, layout.y].every((axis) => Number.isInteger(axis.tendons) && (axis.tendons === 0 || axis.force > 0));
+    && [layout.x, layout.y].every((axis) => Number.isInteger(axis.tendons) && (axis.tendons === 0 || axis.force > 0)
+      && (!axis.profile || validPtProfile(axis.profile, panel.thickness)));
   return <>
     <p className="warn">บันทึกผัง PT และข้อมูลประกอบไว้ในโมเดล ข้อมูลชุดนี้ยังไม่สร้าง shell หรือแรงลวดให้ solver และยังใช้ตัดสิน punching shear หรือเหล็กเสริมไม่ได้</p>
     <SelectField label="ระบบพื้น PT" value={system} options={[
@@ -35,6 +37,8 @@ export default function PtLayoutForm({ panel, onApply }: { panel: SlabPanel; onA
         onChange={(value) => setLayout({ ...layout, [axis]: { ...layout[axis], layout: value } })} />
       <NumField label="จำนวนเส้นในแผง" value={layout[axis].tendons} onChange={(tendons) => setLayout({ ...layout, [axis]: { ...layout[axis], tendons } })} />
       <NumField label="แรงอัดประสิทธิผลต่อเส้น" unit="kN" value={layout[axis].force} onChange={(force) => setLayout({ ...layout, [axis]: { ...layout[axis], force } })} />
+      <TendonProfile axis={axis === 'x' ? 'X' : 'Y'} span={axis === 'x' ? panel.x1 - panel.x0 : panel.y1 - panel.y0} thickness={panel.thickness}
+        profile={layout[axis].profile} onChange={(profile) => setLayout({ ...layout, [axis]: { ...layout[axis], profile } })} />
     </fieldset>)}
     <button className="btn btn-primary" disabled={!valid} onClick={() => onApply(layout)}>บันทึกผัง PT</button>
   </>;

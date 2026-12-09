@@ -1,3 +1,4 @@
+export { validPtProfile } from './ptProfile';
 export * from './types';
 export { analyze, combine, ModelError } from './analyze';
 export { memberStations, memberExtreme, memberStress, type Stations, type ForceKey } from './diagram';
