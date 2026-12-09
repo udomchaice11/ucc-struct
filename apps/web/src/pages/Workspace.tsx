@@ -12,6 +12,7 @@ import { APP_VERSION, DEVELOPER_NAME, Logo } from '../components/Brand';
 import FloatWin from '../components/FloatWin';
 import { GridStoryForm, SectionsForm } from '../components/Forms';
 import Inspector from '../components/Inspector';
+import LateralResults, { type LateralCaseId } from '../components/LateralResults';
 import LoadDefinitions from '../components/LoadDefinitions';
 import MenuBar, { type Menu } from '../components/MenuBar';
 import OpDialog, { type DialogKind } from '../components/OpDialog';
@@ -33,7 +34,7 @@ import { FORCE_LABEL, fmt } from '../lib/format';
 import type { Theme } from '../lib/theme';
 import { UNIT_SYS, unitOf, type UnitSys } from '../lib/units';
 
-type Form = 'loadDefinitions' | 'memberName' | 'reactions' | 'model' | 'grid' | 'materials' | 'sections' | 'loads' | 'groups' | 'analysis' | 'design' | 'bench' | 'modules' | 'shortcuts' | 'about' | 'plans' | 'checks' | 'ai' | 'slabs' | 'start';
+type Form = 'lateral' | 'roof' | 'loadDefinitions' | 'memberName' | 'reactions' | 'model' | 'grid' | 'materials' | 'sections' | 'loads' | 'groups' | 'analysis' | 'design' | 'bench' | 'modules' | 'shortcuts' | 'about' | 'plans' | 'checks' | 'ai' | 'slabs' | 'start';
 type ColorMode = 'type' | 'section' | 'group' | 'custom';
 type SlabDraw = { type: 'two-way' | 'one-way-x' | 'one-way-y' | 'post-tensioned'; t: number; sdl: number; ll: number };
 const START_SEEN = 'ucc.start.seen';
@@ -78,6 +79,9 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
   const [selected, setSelected] = useState<string[]>([]);
   const [legend, setLegend] = useState<Legend | null>(null);
   const [vopts, setVopts] = useState<ViewOpts>(defaultViewOpts);
+  const [lateralCase, setLateralCase] = useState<LateralCaseId>('EX');
+  const [displacement, setDisplacement] = useState<'X' | 'Y'>();
+  const [slabGrid, setSlabGrid] = useState(false);
   const [reactionView, setReactionView] = useState<ReactionView>({ component: 2, mode: 'color' });
   const [memberName, setMemberName] = useState('');
   const [nameTarget, setNameTarget] = useState<string | null>(null);
@@ -120,9 +124,12 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
   const edited = useMemo(() => applyOps(base, ops), [base, ops]);
   const full = edited.model;
   const seismicSlabWarning = !!full.meta?.lateral?.seismic && ops.some((op) => op.op === 'slab' || op.op === 'slabDelete');
-  const warnings = seismicSlabWarning
-    ? [...edited.warnings, 'มวลแผ่นดินไหวยังอ้างอิงพื้นจากวิซาร์ด โปรดตรวจมวลและแรง EX/EY หลังเพิ่มหรือลบพื้น']
-    : edited.warnings;
+  const roofWarning = !imported && (params.gableRise ?? 0) > 0;
+  const warnings = [
+    ...edited.warnings,
+    ...(seismicSlabWarning ? ['มวลแผ่นดินไหวยังอ้างอิงพื้นจากวิซาร์ด โปรดตรวจมวลและแรง EX/EY หลังเพิ่มหรือลบพื้น'] : []),
+    ...(roofWarning ? ['โครงหลังคาจั่วใช้หน้าตัดคานเดิม คิดน้ำหนักตัวเองตาม Load Case แต่ยังไม่สร้างโหลดมุง แรงลมบนหลังคา หรือมวลแผ่นดินไหวหลังคา'] : []),
+  ];
   const stories = full.meta?.stories ?? [];
   const pz = planZ ?? stories[Math.min(1, stories.length - 1)]?.z ?? 0;
   const [runLevel, setRunLevel] = useState<number | null>(null);
@@ -456,7 +463,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
       { label: 'แบ่งคาน (Divide Frames)…', icon: <Scissors size={14} />, run: () => setDialog('divide'), disabled: none },
       { label: 'รวมคาน (Join Frames)', icon: <Merge size={14} />, run: () => addOp({ op: 'merge', a: selected[0], b: selected[1] }), disabled: selected.length !== 2 },
       { label: 'Mesh คาน…', icon: <Hash size={14} />, run: () => setDialog('mesh'), disabled: none },
-      { label: 'Mesh พื้น (shell) · เฟสถัดไป', disabled: true },
+      { label: 'แสดงตารางแบ่งพื้นในแปลน (~1 m) · สำหรับดูเท่านั้น', checked: slabGrid, run: () => { setSlabGrid(!slabGrid); setWins((win) => ({ ...win, plan: true })); } },
     ] },
     { label: 'View', items: [
       { label: '3-D', run: () => goView('3d'), hint: '3d' },
@@ -486,6 +493,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
       { label: 'น้ำหนักบรรทุก ลม แผ่นดินไหว…', run: () => openForm('loads') },
       { label: 'Load Cases / Load Combinations…', run: () => openForm('loadDefinitions') },
       { label: 'กลุ่มชิ้นส่วน (Groups)…', run: () => openForm('groups') },
+      { label: 'หลังคาจั่ว…', run: () => openForm('roof'), disabled: !!imported },
       { label: 'ระบบพื้นและพื้นรายช่อง (Slabs)…', run: () => openForm('slabs') },
       { label: 'โมเดลและประวัติการแก้ไข…', run: () => openForm('model') },
     ] },
@@ -550,6 +558,14 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
     { label: 'Display', items: [
       ...DISPLAYS.map((d) => ({ label: d.label, checked: display === d.id, run: () => (d.id === 'design' && !designOn ? startDesign() : setDisplay(d.id)) })),
       { sep: true },
+      { label: 'ที่มาและลูกศรแรงลม / แผ่นดินไหว…', checked: forms.includes('lateral'), run: () => {
+        if (forms.includes('lateral')) closeForm('lateral');
+        else openForm('lateral');
+      } },
+      { label: 'การเคลื่อนตัวด้านข้าง', disabled: !result, items: (['X', 'Y'] as const).map((axis) => ({
+        label: `U${axis} · mm`, checked: displacement === axis,
+        run: () => { setDisplay('none'); setDisplacement(displacement === axis ? undefined : axis); },
+      })) },
       { label: 'แรงปฏิกิริยาที่จุดต่อ…', checked: forms.includes('reactions'), disabled: !result, run: () => {
         if (forms.includes('reactions')) closeForm('reactions');
         else { setDisplay('none'); openForm('reactions'); }
@@ -610,7 +626,8 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
 
   const storyName = stories.find((s) => Math.abs(s.z - pz) < 1e-6)?.name ?? fmt(pz, 2);
   const vp = (win: 0 | 1) => (
-    <Viewport model={full} result={result} display={display} scale={scale} selected={selected} onSelect={onPick} view={win === 1 ? 'top' : views[win]} units={units} reactionView={forms.includes('reactions') ? reactionView : undefined} viewNonce={nonce[win]}
+    <Viewport model={full} result={result} display={display} scale={scale} selected={selected} onSelect={onPick} view={win === 1 ? 'top' : views[win]} units={units} lateralCase={forms.includes('lateral') ? lateralCase : undefined}
+      displacement={display === 'none' ? displacement : undefined} resultModel={model} slabGrid={slabGrid} reactionView={forms.includes('reactions') ? reactionView : undefined} viewNonce={nonce[win]}
       onLegend={win === (show3d ? 0 : 1) ? setLegend : undefined} opts={vopts} theme={theme} ratios={ratios} colors={colors}
       clipZ={win === 1 ? pz : null} mode={mode === 'select' ? 'select' : 'draw'} onPoint={onPoint} drawStart={drawStart}
       onHover={setHover} onActivate={() => setActive(win)} selectedNodes={selNodes} onSelectNode={onPickNode} />
@@ -738,6 +755,8 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
 
       <div className="statusbar" role="status">
         <span style={{ flex: 1 }}>{status}</span>
+        {roofWarning && <button className="tb warn" onClick={() => openForm('roof')}>ตรวจขอบเขตโหลดหลังคา</button>}
+        {result && displacement && display === 'none' && <span>U{displacement} · ระยะในภาพขยาย · ตัวเลข mm</span>}
         {analysisPending && <span>กำลังวิเคราะห์โมเดล…</span>}
         {seismicSlabWarning && <button className="tb warn" disabled={!a || !result} onClick={() => openForm('analysis')}>ตรวจมวลแผ่นดินไหวหลังแก้พื้น</button>}
         {hover && <span>X <span className="num">{fmt(hover[0], 2)}</span> · Y <span className="num">{fmt(hover[1], 2)}</span> · Z <span className="num">{fmt(hover[2], 2)}</span></span>}
@@ -773,6 +792,15 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
         {imported && ops.map((o, i) => <div key={i} className="dim" style={{ fontSize: 13 }}>{i + 1}. {o.op}</div>)}
       </FloatWin>}
       {forms.includes('materials') && <FloatWin title="วัสดุ · มาตรฐาน · น้ำหนัก" onClose={() => closeForm('materials')} x={120} y={120} width={400}><MaterialsPanel params={params} set={set} model={full} /></FloatWin>}
+      {forms.includes('roof') && <FloatWin title="โครงหลังคาจั่ว" onClose={() => closeForm('roof')} x={130} y={108} width={470}>
+        <NumField label="ยกสันหลังคาจากชั้นบนสุด (0 = เอาออก)" unit="m" value={params.gableRise ?? 0} min={0} max={20} onChange={(value) => set('gableRise', value)} />
+        <p className="warn" style={{ margin: 0 }}>จันทันต่อกับแนวเสาริมทั้งสองด้าน สันวิ่งแนว X และใช้หน้าตัดคานของอาคาร โปรแกรมยังไม่สร้างโหลดมุง แรงลมบนหลังคา หรือมวลแผ่นดินไหวหลังคาให้</p>
+      </FloatWin>}
+      {forms.includes('lateral') && <FloatWin title="แรงลมและแผ่นดินไหว · วิธีสถิต" onClose={() => closeForm('lateral')} x={36} y={108} width={560}>
+        <LateralResults model={full} caseId={lateralCase} onCase={setLateralCase} />
+        {seismicSlabWarning && <p className="warn">ตรวจมวลแผ่นดินไหวหลังเพิ่มหรือลบพื้น</p>}
+        {roofWarning && <p className="warn">สูตรและแรงด้านข้างนี้ยังไม่รวมน้ำหนักและแรงลมของโครงหลังคาจั่ว</p>}
+      </FloatWin>}
       {forms.includes('loadDefinitions') && <FloatWin title="Define Loads" onClose={() => closeForm('loadDefinitions')} x={130} y={108} width={420}>
         <LoadDefinitions model={full} onApply={addOp} />
       </FloatWin>}

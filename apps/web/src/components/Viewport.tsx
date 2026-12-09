@@ -23,6 +23,10 @@ export interface ViewportProps {
   result: LoadResult | null;
   units?: UnitSys;
   reactionView?: ReactionView;
+  lateralCase?: string;
+  displacement?: 'X' | 'Y';
+  resultModel?: Model;
+  slabGrid?: boolean;
   display: Display;
   scale?: number;
   selected?: string[];
@@ -342,7 +346,7 @@ class Ctl {
         if (result.end[m.id] && result.local[m.id]) this.stations.set(m.id, memberStations(model, result, m.id, 15, true));
       }
     }
-    const sig = [model, result, props.display, props.scale, (props.selected ?? []).join('|'), props.focusZ, opts.extrude, opts.shrink, opts.slabs, opts.memberLabels, opts.slabLoadPaths, opts.forceValues, props.units, props.reactionView, theme, props.ratios, props.colors, props.clipZ, (props.drawStart ?? []).join(','), (props.selectedNodes ?? []).join('|')];
+    const sig = [model, result, props.display, props.scale, (props.selected ?? []).join('|'), props.focusZ, opts.extrude, opts.shrink, opts.slabs, opts.memberLabels, opts.slabLoadPaths, opts.forceValues, props.units, props.reactionView, props.lateralCase, props.displacement, props.resultModel, props.slabGrid, theme, props.ratios, props.colors, props.clipZ, (props.drawStart ?? []).join(','), (props.selectedNodes ?? []).join('|')];
     if (this.lastSig && sig.every((v, i) => v === this.lastSig![i])) return;
     this.lastSig = sig;
     this.buildDynamic(opts);
@@ -781,6 +785,72 @@ class Ctl {
       g.setAttribute('color', new THREE.Float32BufferAttribute(tcol, 3));
       this.dyn.add(new THREE.Mesh(g, new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, opacity: this.theme === 'light' ? 0.28 : 0.32, side: THREE.DoubleSide, depthWrite: false })));
       if (edge.length) this.dyn.add(this.lines(edge, ecol, 1.4, 0.9));
+    }
+
+    const { lateralCase, displacement, resultModel, slabGrid, clipZ } = this.props;
+    const visibleLevel = (z: number) => clipZ == null || Math.abs(z - clipZ) < 1e-6;
+    if (lateralCase) {
+      const forces = new Map<string, THREE.Vector3>();
+      for (const load of model.nodalLoads) {
+        if (load.case !== lateralCase) continue;
+        const vector = forces.get(load.node) ?? new THREE.Vector3();
+        forces.set(load.node, vector.add(new THREE.Vector3(load.F[0], load.F[1], 0)));
+      }
+      const max = [...forces.values()].reduce((v, force) => Math.max(v, force.length()), 0);
+      const units = UNIT_SYS[this.props.units ?? 'kN'];
+      const positions: number[] = [], colors: number[] = [];
+      const arrowColor = hex(this.theme === 'light' ? '#b45309' : '#ffc075');
+      for (const [id, force] of forces) {
+        const node = nodes.get(id);
+        if (!node || !visibleLevel(node.z) || !force.lengthSq()) continue;
+        const length = force.length() / max * this.size * 0.13;
+        const direction = force.clone().normalize();
+        const anchor = new THREE.Vector3(node.x, node.y, node.z + 0.006);
+        const start = anchor.clone().addScaledVector(direction, -length);
+        const neck = anchor.clone().addScaledVector(direction, -length * 0.23);
+        const normal = new THREE.Vector3(-direction.y, direction.x, 0);
+        const left = neck.clone().addScaledVector(normal, length * 0.10);
+        const right = neck.clone().addScaledVector(normal, -length * 0.10);
+        positions.push(...start.toArray(), ...anchor.toArray(), ...left.toArray(), ...anchor.toArray(), ...right.toArray(), ...anchor.toArray());
+        for (let i = 0; i < 6; i++) colors.push(...arrowColor);
+        if (forces.size <= 100 || this.props.selectedNodes?.includes(id))
+          this.dyn.add(this.tag(`${lateralCase} ${fmt(force.length() * units.f, units.d)} ${units.F}`, start.x, start.y, start.z, 'force-value-tag lateral-load-tag'));
+      }
+      if (positions.length) this.dyn.add(this.lines(positions, colors, 2));
+    }
+    if (result && displacement && resultModel) {
+      const dof = displacement === 'X' ? 0 : 1;
+      const values = resultModel.nodes.flatMap((node, i) => visibleLevel(node.z) ? [{ node, value: result.disp[i * 6 + dof] }] : []);
+      const max = values.reduce((v, row) => Math.max(v, Math.abs(row.value)), 0);
+      const pos: number[] = [], col: number[] = [];
+      for (const { node, value } of values) {
+        const delta = max ? value / max * this.size * 0.08 * scale : 0;
+        const x = node.x + (dof === 0 ? delta : 0), y = node.y + (dof === 1 ? delta : 0);
+        pos.push(node.x, node.y, node.z, x, y, node.z);
+        const color = hex(value < 0 ? P.neg : P.pos);
+        col.push(...color, ...color);
+        if (values.length <= 60 || this.props.selectedNodes?.includes(node.id))
+          this.dyn.add(this.tag(`U${displacement} ${fmt(value * 1000)} mm`, x, y, node.z, 'force-value-tag displacement-tag'));
+      }
+      if (max) this.dyn.add(this.lines(pos, col, 2));
+    }
+    if (slabGrid && clipZ != null) {
+      const pos: number[] = [], col: number[] = [];
+      const color = hex(this.theme === 'light' ? '#6154b4' : '#b7aaff');
+      for (const slab of model.meta?.slabs ?? []) {
+        if (!visibleLevel(slab.z)) continue;
+        const nx = Math.min(100, Math.ceil(slab.x1 - slab.x0)), ny = Math.min(100, Math.ceil(slab.y1 - slab.y0));
+        const z = slab.z + 0.004;
+        for (let i = 1; i < nx; i++) {
+          const x = slab.x0 + (slab.x1 - slab.x0) * i / nx;
+          pos.push(x, slab.y0, z, x, slab.y1, z); col.push(...color, ...color);
+        }
+        for (let i = 1; i < ny; i++) {
+          const y = slab.y0 + (slab.y1 - slab.y0) * i / ny;
+          pos.push(slab.x0, y, z, slab.x1, y, z); col.push(...color, ...color);
+        }
+      }
+      if (pos.length) this.dyn.add(this.lines(pos, col, 1, 0.72));
     }
 
     const reactionView = this.props.reactionView;

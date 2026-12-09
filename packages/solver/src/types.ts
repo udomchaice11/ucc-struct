@@ -178,10 +178,13 @@ export interface ModelMeta {
   baseShear?: number;
   /** Lateral load calculation shown in the loads window and the report */
   lateral?: {
-    wind?: { method: string; levels: { story: string; z: number; px: number; py: number; Fx: number; Fy: number }[] };
+    wind?: {
+      method: string;
+      levels: { story: string; z: number; px: number; py: number; Fx: number; Fy: number; areaX?: number; areaY?: number; q?: number; windward?: number; leeward?: number }[];
+    };
     seismic?: {
       method: string; Cs: number; k: number; W: number; V: number; H: number;
-      SDS?: number; SD1?: number; Fa?: number; Fv?: number; T?: number; Sa?: number; R?: number; Ie?: number; Cd?: number;
+      Ss?: number; S1?: number; site?: string; SDS?: number; SD1?: number; Fa?: number; Fv?: number; T?: number; Sa?: number; R?: number; Ie?: number; Cd?: number;
       levels: { story: string; z: number; W: number; F: number }[];
     };
     combos: string;

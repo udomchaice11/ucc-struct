@@ -23,6 +23,8 @@ export interface BuildingParams {
   sdl: number;
   ll: number;
   roofLl: number;
+  /** Optional gable frame geometry above the top floor, meters. */
+  gableRise?: number;
   wall: { load: number; where: 'perimeter' | 'all' | 'none' };
   /**
    * facade / diaphragm: user pressures px, py. ministerial: minimum pressures of the Ministerial Regulation B.E. 2566 clause 17.
@@ -161,9 +163,10 @@ export function generateBuilding(raw: BuildingParams): Model {
   const Htot = zs[nStory];
   const thaiWind = p.wind.method === 'ministerial' || p.wind.method === 'dpt1311';
   /** Design wind pressure (kPa) at height z in the X and Y directions */
+  const dptPressure = (z: number) => dpt1311Pressure(z, Htot, { zone: p.wind.zone ?? '1', exposure: p.wind.exposure ?? 'B', Iw: p.wind.Iw ?? 1 });
   const windAt = (z: number, dir: 'x' | 'y') => {
     if (p.wind.method === 'ministerial') return ministerialWind(z, p.wind.terrain ?? 'urban', !!p.wind.publicLarge);
-    if (p.wind.method === 'dpt1311') return dpt1311Pressure(z, Htot, { zone: p.wind.zone ?? '1', exposure: p.wind.exposure ?? 'B', Iw: p.wind.Iw ?? 1 }).total;
+    if (p.wind.method === 'dpt1311') return dptPressure(z).total;
     return dir === 'x' ? p.wind.px : p.wind.py;
   };
   const hasWind = p.wind.method !== 'none' && (thaiWind || p.wind.px > 0 || p.wind.py > 0);
@@ -343,6 +346,24 @@ export function generateBuilding(raw: BuildingParams): Model {
   }
   combos.push({ id: 'S1', name: 'D + L (ใช้งาน)', factors: { ...D, LL: 1 }, kind: 'service' });
 
+  const rise = p.gableRise ?? 0;
+  if (Number.isFinite(rise) && rise > 0) {
+    const ridges = xs.map((x, i) => {
+      const id = `RoofRidge/${gx[i].label}`;
+      nodes.push({ id, x, y: Ly / 2, z: Htot + rise });
+      return id;
+    });
+    for (let i = 0; i < xs.length; i++) {
+      const ridge = ridges[i];
+      const addRoofMember = (id: string, start: string, end: string) => {
+        members.push({ id, i: start, j: end, section: 'BEAM', material: 'C', kind: 'brace' });
+      };
+      addRoofMember(`RoofRafter/${gx[i].label}/1`, nid(i, 0, nStory), ridge);
+      addRoofMember(`RoofRafter/${gx[i].label}/2`, ridge, nid(i, ny, nStory));
+      if (i) addRoofMember(`RoofRidgeBeam/${gx[i].label}`, ridges[i - 1], ridge);
+    }
+  }
+
   const origin = p.gridOrigin;
   if (origin) {
     for (const node of nodes) { node.x += origin.x; node.y += origin.y; }
@@ -381,11 +402,16 @@ export function generateBuilding(raw: BuildingParams): Model {
       lateral: {
         wind: hasWind ? {
           method: p.wind.method,
-          levels: zs.slice(1).map((z, k) => ({ story: storyName(k + 1), z, px: windAt(z, 'x'), py: windAt(z, 'y'), Fx: windAt(z, 'x') * Ly * hTrib(k + 1), Fy: windAt(z, 'y') * Lx * hTrib(k + 1) })),
+          levels: zs.slice(1).map((z, k) => {
+            const areaX = Ly * hTrib(k + 1), areaY = Lx * hTrib(k + 1);
+            const px = windAt(z, 'x'), py = windAt(z, 'y');
+            return { story: storyName(k + 1), z, px, py, areaX, areaY, Fx: px * areaX, Fy: py * areaY,
+              ...(p.wind.method === 'dpt1311' ? dptPressure(z) : {}) };
+          }),
         } : undefined,
         seismic: hasSeis ? {
           method: p.seismic.method ?? 'cs', Cs, k: kExp, W: Wt, V, H: Htot,
-          ...(seis ? { SDS: seis.SDS, SD1: seis.SD1, Fa: seis.Fa, Fv: seis.Fv, T: seis.T, Sa: seis.Sa, R: seis.R, Ie: seis.Ie, Cd: seis.Cd } : {}),
+          ...(seis ? { Ss: p.seismic.Ss ?? 0.3, S1: p.seismic.S1 ?? 0.1, site: p.seismic.site ?? 'D', SDS: seis.SDS, SD1: seis.SD1, Fa: seis.Fa, Fv: seis.Fv, T: seis.T, Sa: seis.Sa, R: seis.R, Ie: seis.Ie, Cd: seis.Cd } : {}),
           levels: zs.slice(1).map((z, k) => ({ story: storyName(k + 1), z, W: levelW[k + 1], F: storyF[k + 1] ?? 0 })),
         } : undefined,
         combos: p.combos ?? 'aci',

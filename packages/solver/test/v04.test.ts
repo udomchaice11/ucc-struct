@@ -7,6 +7,25 @@ import {
 const small = () => generateBuilding({ ...defaultBuilding, xSpans: [6, 6], ySpans: [5], storyHeights: [3.5, 3.5] });
 
 describe('Thai loads', () => {
+  it('matches wind provenance to the X-direction nodal load assembled for each level', () => {
+    const model = generateBuilding({ ...defaultBuilding, wind: { ...defaultBuilding.wind, method: 'dpt1311' } });
+    const levels = model.meta!.lateral!.wind!.levels;
+    for (const level of levels) {
+      const nodes = new Set(model.nodes.filter((node) => node.z === level.z).map((node) => node.id));
+      const fx = model.nodalLoads.filter((load) => load.case === 'WX' && nodes.has(load.node)).reduce((sum, load) => sum + load.F[0], 0);
+      expect(level.px).toBeCloseTo(level.windward! + level.leeward!);
+      expect(fx).toBeCloseTo(level.areaX! * level.px);
+    }
+  });
+
+  it('connects the optional gable frames to the top-floor joints and solves the frame', () => {
+    const model = generateBuilding({ ...defaultBuilding, gableRise: 2 });
+    const roof = model.members.filter((member) => member.id.startsWith('Roof'));
+    expect(roof).toHaveLength(3 * (defaultBuilding.xSpans.length + 1) - 1);
+    expect(roof.some((member) => member.i.endsWith('-Roof'))).toBe(true);
+    expect(analyze(model).cases.DL).toBeDefined();
+  });
+
   it('DPT 1301/1302-61 coefficients', () => {
     const r = thaiSeismic({ Ss: 0.5, S1: 0.2, site: 'D', Ie: 1, system: 'rc-imf' }, 20);
     expect(r.Fa).toBeCloseTo(1.4, 6);
