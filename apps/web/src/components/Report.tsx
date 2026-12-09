@@ -1,3 +1,4 @@
+import { Fragment } from 'react';
 import { Printer, X } from 'lucide-react';
 import {
   flexureAs, memberLength, phiMn,
@@ -9,7 +10,7 @@ import { BeamElevation, BeamSection, ColumnSection, FootingPlan, PMChart } from 
 import { storyDrift } from '../lib/results';
 import { opText } from './opText';
 
-const SLAB_TH: Record<string, string> = { 'two-way': 'สองทาง', 'one-way-x': 'ทางเดียว (พาด X)', 'one-way-y': 'ทางเดียว (พาด Y)', plank: 'แผ่นพื้นสำเร็จ + topping', cantilever: 'พื้นยื่น' };
+const SLAB_TH: Record<string, string> = { 'two-way': 'สองทาง', 'one-way-x': 'ทางเดียว (พาด X)', 'one-way-y': 'ทางเดียว (พาด Y)', plank: 'แผ่นพื้นสำเร็จ + topping', cantilever: 'พื้นยื่น', 'post-tensioned': 'โพสเทนชัน · ยังไม่ได้ออกแบบ' };
 const ST: Record<Status, [string, string]> = { ok: ['ผ่าน', 'pass'], warn: ['ตรวจเพิ่ม', 'warn'], fail: ['ไม่ผ่าน', 'fail'] };
 
 function totals(model: Model, caseId: string) {
@@ -96,19 +97,22 @@ export default function Report({ model, params, a, ds, ops, warnings, engineer, 
   const critCol = [...ds.columns].sort((x, y) => y.ratio - x.ratio)[0];
   const critFoot = [...ds.footings].sort((x, y) => y.Pu - x.Pu)[0];
   const count = (s: Status) => [...ds.beams, ...ds.columns, ...ds.slabs, ...ds.footings].filter((x) => x.status === s).length;
-  const levels = new Map<number, { ex: number; wx: number; wy: number }>();
+  const levels = new Map<number, { ex: number; ey: number; wx: number; wy: number }>();
   const zOf = new Map(model.nodes.map((n) => [n.id, n.z]));
   for (const l of model.nodalLoads) {
     const z = zOf.get(l.node)!;
-    const e = levels.get(z) ?? { ex: 0, wx: 0, wy: 0 };
+    const e = levels.get(z) ?? { ex: 0, ey: 0, wx: 0, wy: 0 };
     if (l.case === 'EX') e.ex += l.F[0];
+    if (l.case === 'EY') e.ey += l.F[1];
     if (l.case === 'WX') e.wx += l.F[0];
     if (l.case === 'WY') e.wy += l.F[1];
     levels.set(z, e);
   }
   const stories = model.meta?.stories ?? [];
   const sw = model.meta?.seismicWeight ?? [];
-  const lateralCase = a.cases.EX ? 'EX' : a.cases.WX ? 'WX' : null;
+  const seismic = model.meta?.lateral?.seismic;
+  const seismicCases = model.cases.filter((c) => c.kind === 'seismic' || c.id === 'EX' || c.id === 'EY');
+  const lateralCases = ['EX', 'EY', 'WX', 'WY'].filter((id) => a.cases[id]);
   const sum = (arr: number[]) => arr.reduce((s, v) => s + v, 0);
 
   return (
@@ -199,21 +203,21 @@ export default function Report({ model, params, a, ds, ops, warnings, engineer, 
         <h2>4. แรงด้านข้าง</h2>
         <table><tbody>
           <tr><th style={{ width: '40%' }}>แรงลม</th><td>{params.wind.method === 'none' ? 'ไม่คิด' : `${params.wind.method === 'facade' ? 'กระจายตามความกว้างรับลมที่แนวกริดด้านรับลม' : 'ใส่ที่ระดับพื้นผ่าน diaphragm'} · pX = ${params.wind.px} kN/m², pY = ${params.wind.py} kN/m²`}</td></tr>
-          <tr><th>แผ่นดินไหว (สถิตเทียบเท่า)</th><td>V = Cs·W = {params.seismic.cs} × {fmt(sum(sw), 0)} = {fmt(model.meta?.baseShear ?? 0, 1)} kN · Fx = V·wx·hxᵏ / Σwi·hiᵏ, k = {params.seismic.k}</td></tr>
+          <tr><th>แผ่นดินไหว (สถิตเทียบเท่า)</th><td>{seismic ? `V = Cs·W = ${fmt(seismic.Cs, 4)} × ${fmt(seismic.W, 1)} = ${fmt(seismic.V, 1)} kN · k = ${fmt(seismic.k, 2)}` : seismicCases.length ? `กรณีโหลดในโมเดล: ${seismicCases.map((c) => c.id).join(', ')} · ไม่มีข้อมูล Cs และ W สำหรับแสดงวิธีคำนวณ` : 'ไม่มีกรณีโหลดแผ่นดินไหวในโมเดลนี้'}</td></tr>
         </tbody></table>
         <table>
-          <thead><tr><th>ชั้น</th><th className="r">ระดับ (m)</th><th className="r">W (kN)</th><th className="r">Fx แผ่นดินไหว (kN)</th><th className="r">ลม X (kN)</th><th className="r">ลม Y (kN)</th></tr></thead>
-          <tbody>{stories.slice(1).map((s, i) => { const e = levels.get(s.z) ?? { ex: 0, wx: 0, wy: 0 }; return <tr key={s.name}><td>{s.name}</td><td className="r">{fmt(s.z, 2)}</td><td className="r">{fmt(sw[i + 1] ?? 0, 0)}</td><td className="r">{fmt(e.ex, 1)}</td><td className="r">{fmt(e.wx, 1)}</td><td className="r">{fmt(e.wy, 1)}</td></tr>; }).reverse()}</tbody>
+          <thead><tr><th>ชั้น</th><th className="r">ระดับ (m)</th><th className="r">W (kN)</th><th className="r">EX (kN)</th><th className="r">EY (kN)</th><th className="r">ลม X (kN)</th><th className="r">ลม Y (kN)</th></tr></thead>
+          <tbody>{stories.slice(1).map((s, i) => { const e = levels.get(s.z) ?? { ex: 0, ey: 0, wx: 0, wy: 0 }; return <tr key={s.name}><td>{s.name}</td><td className="r">{fmt(s.z, 2)}</td><td className="r">{fmt(sw[i + 1] ?? 0, 0)}</td><td className="r">{a.cases.EX ? fmt(e.ex, 1) : '–'}</td><td className="r">{a.cases.EY ? fmt(e.ey, 1) : '–'}</td><td className="r">{fmt(e.wx, 1)}</td><td className="r">{fmt(e.wy, 1)}</td></tr>; }).reverse()}</tbody>
         </table>
-        {lateralCase && (
-          <>
+        {lateralCases.map((lateralCase) => (
+          <Fragment key={lateralCase}>
             <h3>การเคลื่อนตัวสัมพัทธ์ระหว่างชั้น · {lateralCase}</h3>
             <table>
               <thead><tr><th>ชั้น</th><th className="r">ΔX (mm)</th><th className="r">ΔY (mm)</th><th className="r">Δ/h</th></tr></thead>
               <tbody>{storyDrift(model, a.cases[lateralCase]).map((r) => <tr key={r.name}><td>{r.name}</td><td className="r">{fmt(r.dx * 1000, 2)}</td><td className="r">{fmt(r.dy * 1000, 2)}</td><td className="r">{r.ratio > 1e-6 ? `1/${Math.round(1 / r.ratio).toLocaleString()}` : '≈ 0'}</td></tr>)}</tbody>
             </table>
-          </>
-        )}
+          </Fragment>
+        ))}
       </section>
 
       {critBeam && (
@@ -261,7 +265,7 @@ export default function Report({ model, params, a, ds, ops, warnings, engineer, 
               <thead><tr><th>แผง</th><th>ชนิด</th><th className="r">lx×ly (m)</th><th className="r">t / tmin (cm)</th><th className="r">wu</th><th>ทางสั้น ล่าง / บน</th><th>ทางยาว ล่าง / บน</th><th>สถานะ</th></tr></thead>
               <tbody>{ds.slabs.map((s) => <tr key={s.id}><td>{s.id}</td><td>{SLAB_TH[s.type]}</td><td className="r">{fmt(s.lx, 2)}×{fmt(s.ly, 2)}</td><td className="r">{fmt(s.t * 100, 0)} / {fmt(s.tmin * 100, 1)}</td><td className="r">{fmt(s.wu, 2)}</td><td>{s.short.bars} / {s.short.barsNeg}</td><td>{s.long.bars} / {s.long.barsNeg}</td><td className={ST[s.status][1]}>{ST[s.status][0]}</td></tr>)}</tbody>
             </table>
-            <p style={{ color: '#5a6b80' }}>{ds.slabs[0].notes[0]}</p>
+            <p style={{ color: '#5a6b80' }}>{[...new Set(ds.slabs.map((slab) => slab.notes[0]))].join(' · ')}</p>
           </>
         )}
         {critFoot && (

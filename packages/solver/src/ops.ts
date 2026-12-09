@@ -30,7 +30,7 @@ export type Op =
   /** Joint restraints UX UY UZ RX RY RZ; null removes the support */
   | { op: 'support'; nodes: string[]; fix: Fix6 | null }
   /** Slab panel on level z; its weight, SDL and LL go to the edge beams (kN/m², thickness m) */
-  | { op: 'slab'; id?: string; x0: number; y0: number; x1: number; y1: number; z: number; type: 'two-way' | 'one-way-x' | 'one-way-y'; t: number; sdl: number; ll: number }
+  | { op: 'slab'; id?: string; replaceId?: string; x0: number; y0: number; x1: number; y1: number; z: number; type: 'two-way' | 'one-way-x' | 'one-way-y' | 'post-tensioned'; t: number; sdl: number; ll: number }
   | { op: 'slabDelete'; ids: string[] };
 
 /** Stair loads per plan area (kN/m²) and line load on each supporting beam (kN/m). */
@@ -60,7 +60,7 @@ function clone(m: Model): Model {
     designGroups: m.designGroups?.map((g) => ({ ...g, members: [...g.members] })),
     cases: [...m.cases],
     combos: m.combos.map((c) => ({ ...c, factors: { ...c.factors } })),
-    meta: m.meta ? { ...m.meta, slabs: m.meta.slabs?.map((p) => ({ ...p })) } : undefined,
+    meta: m.meta ? { ...m.meta, slabs: m.meta.slabs?.map((p) => ({ ...p, continuous: [...p.continuous] })) } : undefined,
   };
 }
 
@@ -338,14 +338,21 @@ export function applyOps(base: Model, ops: Op[]): { model: Model; warnings: stri
       }
       case 'slab': {
         const cs = slabCases(m, warnings);
-        const story = m.meta?.stories?.find((st) => Math.abs(st.z - o.z) < TOL)?.name ?? `Z${o.z.toFixed(2)}`;
-        const slabs = m.meta?.slabs ?? [];
-        const onLevel = slabs.filter((p) => Math.abs(p.z - o.z) < TOL).length;
-        let id = o.id ?? `S-${story}-${onLevel + 1}`;
+        const previous = m.meta?.slabs?.find((panel) => panel.id === o.replaceId);
+        if (o.replaceId && (!previous || previous.type === 'cantilever')) {
+          warnings.push(`ไม่พบแผงพื้นที่แก้ไขได้ ${o.replaceId}`);
+          break;
+        }
+        const geometry = previous ?? o;
+        const story = m.meta?.stories?.find((st) => Math.abs(st.z - geometry.z) < TOL)?.name ?? `Z${geometry.z.toFixed(2)}`;
+        const slabs = (m.meta?.slabs ?? []).filter((panel) => panel.id !== previous?.id);
+        const onLevel = slabs.filter((p) => Math.abs(p.z - geometry.z) < TOL).length;
+        let id = previous?.id ?? o.id ?? `S-${story}-${onLevel + 1}`;
         for (let k = 2; slabs.some((p) => p.id === id); k++) id = `S-${story}-${onLevel + k}`;
-        const x0 = Math.min(o.x0, o.x1), x1 = Math.max(o.x0, o.x1), y0 = Math.min(o.y0, o.y1), y1 = Math.max(o.y0, o.y1);
+        const x0 = Math.min(geometry.x0, geometry.x1), x1 = Math.max(geometry.x0, geometry.x1), y0 = Math.min(geometry.y0, geometry.y1), y1 = Math.max(geometry.y0, geometry.y1);
         if (x1 - x0 < 0.1 || y1 - y0 < 0.1) { warnings.push('พื้นเล็กเกินไป'); break; }
-        const panel: SlabPanel = { id, story, x0, y0, x1, y1, z: o.z, type: o.type, thickness: o.t, dead: 24 * o.t + o.sdl, live: o.ll, sdl: o.sdl, cases: cs, continuous: [false, false, false, false] };
+        if (previous) m.memberLoads = m.memberLoads.filter((load) => load.src !== previous.id);
+        const panel: SlabPanel = { id, story, x0, y0, x1, y1, z: geometry.z, type: o.type, thickness: o.t, dead: 24 * o.t + o.sdl, live: o.ll, sdl: o.sdl, cases: cs, continuous: [false, false, false, false] };
         const missing = new Set<string>();
         for (const [q, c] of [[24 * o.t, cs.dead], [o.sdl, cs.sdl], [o.ll, cs.live]] as [number, string][]) {
           if (!(q > 0)) continue;
@@ -357,7 +364,7 @@ export function applyOps(base: Model, ops: Op[]): { model: Model; warnings: stri
         // continuity with panels sharing an edge on the same level
         const touch = (a: number, b: number, c: number, d: number) => Math.min(b, d) - Math.max(a, c) > 0.05;
         for (const p of slabs) {
-          if (Math.abs(p.z - o.z) > TOL) continue;
+          if (Math.abs(p.z - geometry.z) > TOL) continue;
           if (Math.abs(p.x1 - x0) < TOL && touch(p.y0, p.y1, y0, y1)) { panel.continuous[0] = true; p.continuous[1] = true; }
           if (Math.abs(p.x0 - x1) < TOL && touch(p.y0, p.y1, y0, y1)) { panel.continuous[1] = true; p.continuous[0] = true; }
           if (Math.abs(p.y1 - y0) < TOL && touch(p.x0, p.x1, x0, x1)) { panel.continuous[2] = true; p.continuous[3] = true; }

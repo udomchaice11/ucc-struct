@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { listText, parseList } from '../lib/format';
 
 export function NumField({ label, value, unit, onChange, min = 0, max = 1e6 }: { label: string; value: number; unit?: string; onChange: (v: number) => void; min?: number; max?: number }) {
@@ -25,7 +25,12 @@ export function NumField({ label, value, unit, onChange, min = 0, max = 1e6 }: {
 export function ListField({ label, value, onChange, hint }: { label: string; value: number[]; onChange: (v: number[]) => void; hint: string }) {
   const [t, setT] = useState(listText(value));
   const [bad, setBad] = useState(false);
-  useEffect(() => setT(listText(value)), [value]);
+  const emitted = useRef<number[] | null>(null);
+  useEffect(() => {
+    if (emitted.current === value) return;
+    setT(listText(value));
+    setBad(false);
+  }, [value]);
   const id = useId();
   return (
     <div className="field">
@@ -35,7 +40,10 @@ export function ListField({ label, value, onChange, hint }: { label: string; val
           setT(e.target.value);
           const v = parseList(e.target.value);
           setBad(!v);
-          if (v) onChange(v);
+          if (v) {
+            emitted.current = v;
+            onChange(v);
+          }
         }} />
       <span className={bad ? 'err' : 'dim'} style={{ fontSize: 12 }}>{bad ? 'รูปแบบ เช่น 6, 6, 6 หรือ 6×3' : hint}</span>
     </div>

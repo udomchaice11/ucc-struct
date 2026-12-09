@@ -1,7 +1,7 @@
 import { dpt1311Pressure, ministerialWind, thaiSeismic, type SeismicSystem, type SiteClass, type Terrain, type WindZone } from './thai';
 import type { Combo, Diaphragm, LoadCase, MemberDef, MemberLoad, Model, NodalLoad, NodeDef, Section, SlabPanel, SupportDef } from './types';
 
-export type SlabType = 'two-way' | 'one-way-x' | 'one-way-y' | 'plank';
+export type SlabType = 'two-way' | 'one-way-x' | 'one-way-y' | 'plank' | 'post-tensioned';
 
 export interface BuildingParams {
   name: string;
@@ -43,6 +43,7 @@ export interface BuildingParams {
   /** Allowable soil bearing, kN/m² */
   qa: number;
   /** Optional grid line and story names (defaults: A, B, C… / 1, 2, 3… / Base, 2F… Roof) */
+  gridOrigin?: { x: number; y: number };
   xLabels?: string[];
   yLabels?: string[];
   storyNames?: string[];
@@ -125,7 +126,8 @@ export function generateBuilding(raw: BuildingParams): Model {
   const nStory = p.storyHeights.length;
   const pick = (list: string[] | undefined, i: number, fallback: string, used: Set<string>) => {
     const v = (list?.[i] ?? '').trim();
-    const out = v && !used.has(v) && !/[\s/~@-]/.test(v) ? v : fallback;
+    let out = v && !used.has(v) && !/[\s/~@-]/.test(v) ? v : fallback;
+    for (let n = 2; used.has(out); n++) out = `${fallback}_${n}`;
     used.add(out);
     return out;
   };
@@ -196,7 +198,7 @@ export function generateBuilding(raw: BuildingParams): Model {
         const before = memberLoads.length;
         for (const [cid, q] of [['DL', slabDead], ['SDL', p.sdl], ['LL', ql]] as [string, number][]) {
           if (!q) continue;
-          if (type === 'two-way') {
+          if (type === 'two-way' || type === 'post-tensioned') {
             const r = Math.min(lx, ly) / 2;
             memberLoads.push(...trapezoid(cid, edges.bot, lx, r, q * r), ...trapezoid(cid, edges.top, lx, r, q * r));
             memberLoads.push(...trapezoid(cid, edges.left, ly, r, q * r), ...trapezoid(cid, edges.right, ly, r, q * r));
@@ -209,7 +211,8 @@ export function generateBuilding(raw: BuildingParams): Model {
         for (let q = before; q < memberLoads.length; q++) memberLoads[q].src = slabId;
         slabs.push({
           id: slabId, story: storyName(k), x0: xs[i], y0: ys[j], x1: xs[i + 1], y1: ys[j + 1], z: zs[k],
-          type: p.slab.type === 'plank' ? 'plank' : type, thickness: slabT, dead: slabDead + p.sdl, live: ql,
+          type: p.slab.type === 'plank' ? 'plank' : type, thickness: slabT,
+          topping: p.slab.type === 'plank' ? p.slab.topping : undefined, dead: slabDead + p.sdl, live: ql,
           continuous: [i > 0 || p.cantilever.xNeg > 0, i < nx - 1 || p.cantilever.xPos > 0, j > 0 || p.cantilever.yNeg > 0, j < ny - 1 || p.cantilever.yPos > 0],
         });
       }
@@ -236,7 +239,7 @@ export function generateBuilding(raw: BuildingParams): Model {
         }
       }
       for (let q = first; q < memberLoads.length; q++) memberLoads[q].src = `S-CANT${ct.n.join('')}-${storyName(k)}`;
-      slabs.push({ id: `S-CANT${ct.n.join('')}-${storyName(k)}`, story: storyName(k), x0: ct.x0, y0: ct.y0, x1: ct.x1, y1: ct.y1, z: zs[k], type: 'cantilever', thickness: slabT, dead: slabDead + p.sdl, live: ql, continuous: [false, false, false, false] });
+      slabs.push({ id: `S-CANT${ct.n.join('')}-${storyName(k)}`, story: storyName(k), x0: ct.x0, y0: ct.y0, x1: ct.x1, y1: ct.y1, z: zs[k], type: 'cantilever', postTensioned: p.slab.type === 'post-tensioned' || undefined, thickness: slabT, dead: slabDead + p.sdl, live: ql, continuous: [false, false, false, false] });
     }
     // Masonry walls of the story above sit on this level's beams
     if (k < nStory && p.wall.where !== 'none' && p.wall.load > 0) {
@@ -339,6 +342,17 @@ export function generateBuilding(raw: BuildingParams): Model {
     }
   }
   combos.push({ id: 'S1', name: 'D + L (ใช้งาน)', factors: { ...D, LL: 1 }, kind: 'service' });
+
+  const origin = p.gridOrigin;
+  if (origin) {
+    for (const node of nodes) { node.x += origin.x; node.y += origin.y; }
+    for (const grid of gx) grid.x += origin.x;
+    for (const grid of gy) grid.y += origin.y;
+    for (const slab of slabs) {
+      slab.x0 += origin.x; slab.x1 += origin.x;
+      slab.y0 += origin.y; slab.y1 += origin.y;
+    }
+  }
 
   return {
     version: 1,

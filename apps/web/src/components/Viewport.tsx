@@ -11,8 +11,8 @@ import { heat, hex, ratioColor } from '../lib/colormap';
 export type Display = 'none' | 'deformed' | 'stress' | 'design' | ForceKey;
 export type ViewPreset = '3d' | 'top' | 'front' | 'side';
 export interface Legend { min: number; max: number; key: ForceKey | 'stress' | 'design' | 'defl' }
-export interface ViewOpts { extrude: boolean; shrink: boolean; grid: boolean; stories: boolean; axes: boolean; slabs: boolean }
-export const defaultViewOpts: ViewOpts = { extrude: false, shrink: false, grid: true, stories: true, axes: true, slabs: true };
+export interface ViewOpts { extrude: boolean; shrink: boolean; grid: boolean; stories: boolean; axes: boolean; slabs: boolean; memberLabels?: boolean; slabLoadPaths?: boolean }
+export const defaultViewOpts: ViewOpts = { extrude: false, shrink: false, grid: true, stories: true, axes: true, slabs: true, memberLabels: true, slabLoadPaths: true };
 
 export interface ViewportProps {
   model: Model;
@@ -47,7 +47,7 @@ export interface ViewportProps {
 
 interface Pal { bg: number; grid1: number; grid2: number; col: [number, number, number]; beam: [number, number, number]; dim: [number, number, number]; node: number; sel: string; pos: string; neg: string; solidCol: number; solidBeam: number; slab: number; edge: number }
 const PAL: Record<'light' | 'dark', Pal> = {
-  light: { bg: 0xf3f6fa, grid1: 0xc9d3df, grid2: 0xe2e8ef, col: hex('#1f3350'), beam: hex('#4f6d95'), dim: hex('#b9c4d2'), node: 0x1f3350, sel: '#0b5fff', pos: '#e8613c', neg: '#2f7fe0', solidCol: 0x9fb2ca, solidBeam: 0xbac8da, slab: 0xd8e2ee, edge: 0x5b708c },
+  light: { bg: 0xfafcff, grid1: 0xc3ceda, grid2: 0xe1e7ee, col: hex('#152c49'), beam: hex('#29486e'), dim: hex('#b9c4d2'), node: 0x1f3350, sel: '#0b5fff', pos: '#e8613c', neg: '#2f7fe0', solidCol: 0x49698e, solidBeam: 0x6484a7, slab: 0xd8e2ee, edge: 0x5b708c },
   dark: { bg: 0x06080b, grid1: 0x1b2636, grid2: 0x0f1621, col: hex('#a9bcd4'), beam: hex('#5d7798'), dim: hex('#2b3747'), node: 0xc8d6e5, sel: '#38e1ff', pos: '#ff8a4c', neg: '#4cc9ff', solidCol: 0x5d7598, solidBeam: 0x3f5675, slab: 0x22324a, edge: 0x9fb4cc },
 };
 
@@ -83,6 +83,7 @@ class Ctl {
   stationKey: unknown = null;
   modelKey: unknown = null;
   staticSig: unknown[] | null = null;
+  nodesById = new Map<string, Model['nodes'][number]>();
   lastSig: unknown[] | null = null;
   down: { x: number; y: number } | null = null;
   ro: ResizeObserver;
@@ -153,8 +154,8 @@ class Ctl {
   visible(m: Model['members'][number]): boolean {
     const z = this.props?.clipZ;
     if (z == null) return true;
-    const P = this.props.model.nodes;
-    const a = P.find((n) => n.id === m.i)!, b = P.find((n) => n.id === m.j)!;
+    const a = this.nodesById.get(m.i), b = this.nodesById.get(m.j);
+    if (!a || !b) return false;
     if (m.kind === 'column') return Math.abs(Math.max(a.z, b.z) - z) < 1e-6;
     return Math.abs(a.z - z) < 1e-6 && Math.abs(b.z - z) < 1e-6;
   }
@@ -317,6 +318,7 @@ class Ctl {
     if (this.modelKey !== model) {
       const first = !prev || prev.model.nodes.length !== model.nodes.length;
       this.modelKey = model;
+      this.nodesById = new Map(model.nodes.map((node) => [node.id, node]));
       this.computeBounds(model);
       if (first || props.hero) this.setView(props.view ?? '3d');
     }
@@ -331,7 +333,7 @@ class Ctl {
       this.stations.clear();
       if (result) for (const m of model.members) this.stations.set(m.id, memberStations(model, result, m.id, 15, true));
     }
-    const sig = [model, result, props.display, props.scale, (props.selected ?? []).join('|'), props.focusZ, opts.extrude, opts.shrink, opts.slabs, theme, props.ratios, props.colors, props.clipZ, (props.drawStart ?? []).join(','), (props.selectedNodes ?? []).join('|')];
+    const sig = [model, result, props.display, props.scale, (props.selected ?? []).join('|'), props.focusZ, opts.extrude, opts.shrink, opts.slabs, opts.memberLabels, opts.slabLoadPaths, theme, props.ratios, props.colors, props.clipZ, (props.drawStart ?? []).join(','), (props.selectedNodes ?? []).join('|')];
     if (this.lastSig && sig.every((v, i) => v === this.lastSig![i])) return;
     this.lastSig = sig;
     this.buildDynamic(opts);
@@ -404,6 +406,18 @@ class Ctl {
       this.stat.add(this.lines(pos, col, 1, 0.8, true));
       for (const g of gx) { this.stat.add(this.tag(g.label, g.x, y0 - off * 1.35, z)); this.stat.add(this.tag(g.label, g.x, y1 + off * 1.35, z)); }
       for (const g of gy) { this.stat.add(this.tag(g.label, x0 - off * 1.35, g.y, z)); this.stat.add(this.tag(g.label, x1 + off * 1.35, g.y, z)); }
+      if (this.props.clipZ != null) {
+        const sortedX = [...xs].sort((a, b) => a - b);
+        const sortedY = [...ys].sort((a, b) => a - b);
+        sortedX.slice(1).forEach((x, index) => {
+          const prev = sortedX[index];
+          this.stat.add(this.tag(`${(x - prev).toFixed(2)} m`, (x + prev) / 2, y0 - off * 0.85, z, 'plan-dimension'));
+        });
+        sortedY.slice(1).forEach((y, index) => {
+          const prev = sortedY[index];
+          this.stat.add(this.tag(`${(y - prev).toFixed(2)} m`, x1 + off * 0.85, (y + prev) / 2, z, 'plan-dimension'));
+        });
+      }
     }
     const st = model.meta?.stories;
     if (opts.stories && st && gx && gy && this.props?.clipZ == null) {
@@ -512,7 +526,7 @@ class Ctl {
         this.dyn.add(edges);
         void st;
       }
-      if (opts.slabs) {
+      if (opts.slabs && this.props.clipZ == null) {
         const smat = new THREE.MeshLambertMaterial({ color: P.slab, transparent: true, opacity: 0.55, depthWrite: false });
         for (const p of model.meta?.slabs ?? []) {
           if (focusZ != null && Math.abs(p.z - focusZ) > 1e-6) continue;
@@ -542,7 +556,7 @@ class Ctl {
         if (!inFocus(a.z, b.z)) c = this.theme === 'light' ? (c.map((v) => v * 0.25 + 0.72) as [number, number, number]) : (c.map((v) => v * 0.22) as [number, number, number]);
         col.push(...c, ...c);
       }
-      this.dyn.add(this.lines(pos, col, this.props.hero ? 2.2 : 2.6));
+      this.dyn.add(this.lines(pos, col, this.props.hero ? 2.2 : this.props.clipZ != null ? 3.8 : 2.8));
       if (links.length) this.dyn.add(this.lines(links, lcol, 1.6, 0.9, true));
       const shown = this.props.clipZ == null ? model.nodes : model.nodes.filter((n) => Math.abs(n.z - this.props.clipZ!) < 1e-6);
       const npos = new Float32Array(shown.length * 3);
@@ -575,24 +589,73 @@ class Ctl {
       }
     }
 
-    if (!opts.extrude && opts.slabs && !this.props.hero) {
+    if ((!opts.extrude || this.props.clipZ != null) && opts.slabs && !this.props.hero) {
       const fillMat = new THREE.MeshBasicMaterial({ color: P.slab, transparent: true, opacity: this.theme === 'light' ? 0.45 : 0.35, side: THREE.DoubleSide, depthWrite: false });
+      const oneWayMat = fillMat.clone();
+      oneWayMat.color.set(this.theme === 'light' ? '#c2e7dc' : '#276157');
+      const twoWayMat = fillMat.clone();
+      twoWayMat.color.set(this.theme === 'light' ? '#edddba' : '#70582c');
+      const plan = this.props.clipZ != null;
       const op: number[] = [], oc: number[] = [];
+      const pathPos: number[] = [], pathColors: number[] = [];
       const ec = hex(this.theme === 'light' ? '#9db1c9' : '#3c5270');
       for (const p of model.meta?.slabs ?? []) {
         if (focusZ != null && Math.abs(p.z - focusZ) > 1e-6) continue;
         if (this.props.clipZ != null && Math.abs(p.z - this.props.clipZ) > 1e-6) continue;
-        const g = new THREE.PlaneGeometry(p.x1 - p.x0, p.y1 - p.y0);
-        const mesh = new THREE.Mesh(g, fillMat);
+        const lx = p.x1 - p.x0, ly = p.y1 - p.y0;
+        const cx = (p.x0 + p.x1) / 2, cy = (p.y0 + p.y1) / 2;
+        const twoWay = p.type === 'two-way' || p.type === 'post-tensioned';
+        const cantilever = p.type === 'cantilever';
+        const alongX = p.type === 'one-way-x' || (p.type === 'plank' && lx <= ly);
+        const g = new THREE.PlaneGeometry(lx, ly);
+        const mesh = new THREE.Mesh(g, !plan || cantilever ? fillMat : twoWay ? twoWayMat : oneWayMat);
         mesh.position.set((p.x0 + p.x1) / 2, (p.y0 + p.y1) / 2, p.z - 0.01);
         this.dyn.add(mesh);
         const ins = Math.min(p.x1 - p.x0, p.y1 - p.y0) * 0.06;
         const x0 = p.x0 + ins, x1 = p.x1 - ins, y0 = p.y0 + ins, y1 = p.y1 - ins, z = p.z - 0.01;
         op.push(x0, y0, z, x1, y0, z, x1, y0, z, x1, y1, z, x1, y1, z, x0, y1, z, x0, y1, z, x0, y0, z);
         for (let q = 0; q < 8; q++) oc.push(...ec);
-        if (this.props.clipZ != null) this.dyn.add(this.tag(`${p.type === 'two-way' ? '2 ทาง' : p.type === 'cantilever' ? 'ยื่น' : '1 ทาง'} ${Math.round(p.thickness * 100)}`, (p.x0 + p.x1) / 2, (p.y0 + p.y1) / 2, p.z, 'slabtag'));
+        if (!plan) continue;
+        const label = this.tag(p.type === 'post-tensioned' || p.postTensioned ? `PT · ${p.id}` : p.id, cx, cy, p.z, `plan-slab-tag ${twoWay ? 'two-way' : cantilever ? 'cantilever' : 'one-way'}`);
+        const detail = document.createElement('small');
+        detail.textContent = p.type === 'plank' && p.topping != null
+          ? `Topping ${+(p.topping * 100).toFixed(1)} ซม.`
+          : `หนา ${+(p.thickness * 100).toFixed(1)} ซม.`;
+        label.element.append(detail);
+        this.dyn.add(label);
+        if (!opts.slabLoadPaths || cantilever) continue;
+        const pathColor = hex(twoWay
+          ? this.theme === 'light' ? '#886014' : '#e8bd65'
+          : this.theme === 'light' ? '#126957' : '#78d9c0');
+        const segment = (ax: number, ay: number, bx: number, by: number) => {
+          pathPos.push(ax, ay, p.z + 0.002, bx, by, p.z + 0.002);
+          pathColors.push(...pathColor, ...pathColor);
+        };
+        if (twoWay) {
+          const r = Math.min(lx, ly) / 2;
+          const ax = lx >= ly ? p.x0 + r : cx;
+          const ay = lx >= ly ? cy : p.y0 + r;
+          const bx = lx >= ly ? p.x1 - r : cx;
+          const by = lx >= ly ? cy : p.y1 - r;
+          segment(p.x0, p.y0, ax, ay);
+          segment(p.x1, p.y1, bx, by);
+          segment(p.x1, p.y0, lx >= ly ? bx : ax, lx >= ly ? by : ay);
+          segment(p.x0, p.y1, lx >= ly ? ax : bx, lx >= ly ? ay : by);
+          if (ax !== bx || ay !== by) segment(ax, ay, bx, by);
+        } else {
+          const halfSpan = (alongX ? lx : ly) / 2;
+          const head = Math.min(lx, ly) * 0.055;
+          for (const sign of [-1, 1]) {
+            const dx = alongX ? sign : 0, dy = alongX ? 0 : sign;
+            const tx = cx + dx * halfSpan * 0.88, ty = cy + dy * halfSpan * 0.88;
+            segment(cx, cy, tx, ty);
+            segment(tx, ty, tx - dx * head - dy * head * 0.6, ty - dy * head + dx * head * 0.6);
+            segment(tx, ty, tx - dx * head + dy * head * 0.6, ty - dy * head - dx * head * 0.6);
+          }
+        }
       }
       if (op.length) this.dyn.add(this.lines(op, oc, 1, 0.8));
+      if (pathPos.length) this.dyn.add(this.lines(pathPos, pathColors, 1.8, 0.95));
     }
 
     if (result && display === 'deformed' && opts.extrude) {
@@ -699,6 +762,23 @@ class Ctl {
       g.setAttribute('position', new THREE.Float32BufferAttribute([x, y, z], 3));
       this.dyn.add(new THREE.Points(g, new THREE.PointsMaterial({ color: new THREE.Color(P.sel), size: 14, sizeAttenuation: false, depthTest: false })));
     }
+    const marks = new Map<string, string>();
+    for (const group of model.designGroups ?? []) {
+      for (const id of group.members) marks.set(id, group.name);
+    }
+    const memberLabel = (id: string) => marks.has(id) ? `${marks.get(id)} · ${id}` : id;
+    const planZ = this.props.clipZ;
+    if (opts.memberLabels && planZ != null && !this.props.hero) {
+      for (const m of model.members) {
+        if (selected.has(m.id) && selected.size <= 3) continue;
+        const a = nodes.get(m.i), b = nodes.get(m.j);
+        if (!a || !b) continue;
+        const atLevel = m.kind === 'column'
+          ? Math.abs(Math.max(a.z, b.z) - planZ) < 1e-6
+          : Math.abs(a.z - planZ) < 1e-6 && Math.abs(b.z - planZ) < 1e-6;
+        if (atLevel) this.dyn.add(this.tag(memberLabel(m.id), (a.x + b.x) / 2, (a.y + b.y) / 2, planZ, 'member-id-tag'));
+      }
+    }
     for (const id of selected) {
       const m = model.members.find((x) => x.id === id);
       if (!m || !this.visible(m)) continue;
@@ -707,7 +787,7 @@ class Ctl {
       const c = hex(P.sel);
       this.dyn.add(this.lines([a.x, a.y, a.z, b.x, b.y, b.z], [...c, ...c], 5));
       this.dyn.add(this.lines([a.x, a.y, a.z, b.x, b.y, b.z], [...c, ...c], 12, 0.22));
-      if (selected.size <= 3) this.dyn.add(this.tag(m.id, (a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2, 'memtag'));
+      if (selected.size <= 3) this.dyn.add(this.tag(memberLabel(m.id), (a.x + b.x) / 2, (a.y + b.y) / 2, planZ ?? (a.z + b.z) / 2, 'memtag'));
     }
     const sn = this.props.selectedNodes ?? [];
     if (sn.length) {

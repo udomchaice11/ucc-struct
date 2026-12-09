@@ -49,7 +49,7 @@ export function panelEdgeLoads(m: Model, p: Pick<SlabPanel, 'x0' | 'y0' | 'x1' |
   const missing: string[] = [];
   // Each edge: fixed coordinate, axis along it, range, peak intensity, and ramp length
   const edges: { name: string; along: 'x' | 'y'; at: number; s0: number; s1: number; peak: number; ramp: number }[] = [];
-  if (p.type === 'two-way') {
+  if (p.type === 'two-way' || p.type === 'post-tensioned') {
     edges.push({ name: 'y0', along: 'x', at: p.y0, s0: p.x0, s1: p.x1, peak: q * r, ramp: r }, { name: 'y1', along: 'x', at: p.y1, s0: p.x0, s1: p.x1, peak: q * r, ramp: r });
     edges.push({ name: 'x0', along: 'y', at: p.x0, s0: p.y0, s1: p.y1, peak: q * r, ramp: r }, { name: 'x1', along: 'y', at: p.x1, s0: p.y0, s1: p.y1, peak: q * r, ramp: r });
   } else if (p.type === 'one-way-x') {

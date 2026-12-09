@@ -145,12 +145,16 @@ export interface SlabPanel {
   story: string;
   /** Corner coordinates and spans */
   x0: number; y0: number; x1: number; y1: number; z: number;
-  type: 'two-way' | 'one-way-x' | 'one-way-y' | 'plank' | 'cantilever';
+  type: 'two-way' | 'one-way-x' | 'one-way-y' | 'plank' | 'cantilever' | 'post-tensioned';
+  /** A cantilever belonging to a post-tensioned floor. */
+  postTensioned?: boolean;
   /** Load case ids the panel loads go to (defaults DL, SDL, LL) */
   cases?: { dead: string; sdl: string; live: string };
   /** Superimposed dead load, kN/m² (dead = self-weight + sdl) */
   sdl?: number;
   thickness: number;
+  /** Concrete topping thickness for a precast plank, in meters. */
+  topping?: number;
   /** Factored-free area loads used for slab design, kN/m² */
   dead: number;
   live: number;

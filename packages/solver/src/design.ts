@@ -345,6 +345,14 @@ export function designSlab(model: Model, p: SlabPanel): SlabDesign {
   const fc = mat.fc ?? 24, fy = mat.fy ?? 390;
   const lx = p.x1 - p.x0, ly = p.y1 - p.y0;
   const wu = 1.2 * p.dead + 1.6 * p.live;
+  if (p.type === 'post-tensioned' || p.postTensioned) {
+    const unchecked = { neg: 0, pos: 0, bars: '—', barsNeg: '—' };
+    return {
+      id: p.id, type: p.type, story: p.story, lx, ly, t: p.thickness, tmin: Number.NaN, wu,
+      short: unchecked, long: { ...unchecked }, status: 'warn',
+      notes: ['พื้นโพสเทนชัน: ยังไม่ได้ตรวจแรงอัดล่วงหน้า แนวลวด การสูญเสียแรง และ punching shear'],
+    };
+  }
   const notes: string[] = ['วิธีประมาณ: แบ่งน้ำหนักแบบ Grashoff และสัมประสิทธิ์โมเมนต์แบบทางเดียว ใช้ตรวจเบื้องต้น จะแทนด้วย FEM แผ่นพื้นในเฟสถัดไป'];
   const beamB = (model.sections.find((s) => s.id === 'BEAM')?.shape?.b ?? 0.3);
   let status: Status = 'ok';

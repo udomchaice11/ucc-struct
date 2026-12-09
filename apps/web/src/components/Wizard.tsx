@@ -1,11 +1,14 @@
 import { useMemo, useState } from 'react';
 import { Check, ChevronLeft, ChevronRight, X } from 'lucide-react';
-import { generateBuilding, type BuildingParams, type SlabType } from '@udomstr/solver';
+import { generateBuilding, type BuildingParams } from '@udomstr/solver';
 import { fmt } from '../lib/format';
 import { Glyph } from './Brand';
 import { ListField, NumField, Seg, SelectField, STEEL_GRADES, Toggle } from './Fields';
 import Viewport from './Viewport';
 import { LateralFields, LivePreset } from './LoadFields';
+import { SlabFields } from './SlabFields';
+import { buildingExamples } from '../lib/buildingExamples';
+import { gridNodeCount, MAX_NODES } from '../lib/modelSize';
 
 const STEPS = ['กริดและชั้น', 'วัสดุและหน้าตัด', 'ระบบพื้น', 'น้ำหนักบรรทุก', 'แรงด้านข้าง', 'ฐานรากและสรุป'];
 
@@ -13,7 +16,8 @@ export default function Wizard({ initial, onClose, onDone }: { initial: Building
   const [p, setP] = useState<BuildingParams>(initial);
   const [step, setStep] = useState(0);
   const set = <K extends keyof BuildingParams>(k: K, v: BuildingParams[K]) => setP((x) => ({ ...x, [k]: v }));
-  const model = useMemo(() => generateBuilding(p), [p]);
+  const nodeCount = gridNodeCount(p);
+  const model = useMemo(() => nodeCount <= MAX_NODES ? generateBuilding(p) : null, [nodeCount, p]);
   const sum = (a: number[]) => a.reduce((s, v) => s + v, 0);
 
   return (
@@ -40,6 +44,8 @@ export default function Wizard({ initial, onClose, onDone }: { initial: Building
           <div style={{ flex: '1 1 420px', display: 'flex', flexDirection: 'column', gap: 14 }}>
             {step === 0 && (
               <>
+                <SelectField label="อาคารตัวอย่าง" value={-1} options={[{ v: -1, l: 'เลือกตัวอย่างเพื่อเติมค่า' }, ...buildingExamples.map((example, v) => ({ v, l: example.name }))]} onChange={(index) => { if (index >= 0) setP(buildingExamples[index]); }} />
+                {nodeCount > MAX_NODES && <p className="err">กริดนี้สร้าง {nodeCount.toLocaleString()} จุดต่อ ลดจำนวนช่องหรือชั้นให้เหลือไม่เกิน {MAX_NODES.toLocaleString()} จุด</p>}
                 <div className="field"><label htmlFor="wz-name">ชื่อโปรเจกต์</label><input id="wz-name" className="input" value={p.name} onChange={(e) => set('name', e.target.value)} /></div>
                 <ListField label="ช่วงกริดแนว X" value={p.xSpans} onChange={(v) => set('xSpans', v)} hint={`${p.xSpans.length} ช่วง · ${fmt(sum(p.xSpans), 2)} m · ใส่ 6×3 ได้`} />
                 <ListField label="ช่วงกริดแนว Y" value={p.ySpans} onChange={(v) => set('ySpans', v)} hint={`${p.ySpans.length} ช่วง · ${fmt(sum(p.ySpans), 2)} m`} />
@@ -65,16 +71,7 @@ export default function Wizard({ initial, onClose, onDone }: { initial: Building
             )}
             {step === 2 && (
               <>
-                <Seg<SlabType> label="ชนิดพื้น" value={p.slab.type} onChange={(v) => set('slab', { ...p.slab, type: v })}
-                  options={[{ v: 'two-way', l: 'สองทาง' }, { v: 'one-way-x', l: 'ทางเดียว (พาด X)' }, { v: 'one-way-y', l: 'ทางเดียว (พาด Y)' }, { v: 'plank', l: 'แผ่นสำเร็จ + topping' }]} />
-                {p.slab.type === 'plank' ? (
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2,minmax(0,1fr))', gap: 10 }}>
-                    <NumField label="น้ำหนักแผ่นพื้นสำเร็จ" unit="kN/m²" value={p.slab.plankDl} min={0} max={20} onChange={(v) => set('slab', { ...p.slab, plankDl: v })} />
-                    <NumField label="ความหนา topping" unit="m" value={p.slab.topping} min={0} max={0.3} onChange={(v) => set('slab', { ...p.slab, topping: v })} />
-                  </div>
-                ) : (
-                  <NumField label="ความหนาพื้น" unit="m" value={p.slab.t} min={0.06} max={1} onChange={(v) => set('slab', { ...p.slab, t: v })} />
-                )}
+                <SlabFields slab={p.slab} onChange={(slab) => set('slab', slab)} />
                 <span className="lbl">พื้นยื่น (cantilever) จากแนวกริดนอก · m · 0 = ไม่มี</span>
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4,minmax(0,1fr))', gap: 10 }}>
                   <NumField label="ด้าน −X" value={p.cantilever.xNeg} min={0} max={5} onChange={(v) => set('cantilever', { ...p.cantilever, xNeg: v })} />
@@ -101,11 +98,11 @@ export default function Wizard({ initial, onClose, onDone }: { initial: Building
             )}
             {step === 4 && (
               <>
-                <LateralFields p={p} set={set} model={model} />
+                <LateralFields p={p} set={set} model={model ?? undefined} />
                 <Toggle label="พื้นเป็น rigid diaphragm (แนะนำสำหรับพื้น คสล.)" checked={p.diaphragm} onChange={(v) => set('diaphragm', v)} />
               </>
             )}
-            {step === 5 && (
+            {step === 5 && model && (
               <>
                 <NumField label="แรงแบกทานดินที่ยอมให้ qa" unit="kN/m²" value={p.qa} min={20} max={2000} onChange={(v) => set('qa', v)} />
                 <table className="table">
@@ -115,7 +112,7 @@ export default function Wizard({ initial, onClose, onDone }: { initial: Building
                       ['ชั้น', `${p.storyHeights.length} ชั้น · สูง ${fmt(sum(p.storyHeights), 2)} m`],
                       ['ชิ้นส่วน', `${model.members.length} ชิ้น · ${model.nodes.length} node`],
                       ['วัสดุ', `f'c ${p.fc} MPa · fy ${p.fy} MPa · fys ${p.fys} MPa`],
-                      ['พื้น', `${{ 'two-way': 'สองทาง', 'one-way-x': 'ทางเดียว X', 'one-way-y': 'ทางเดียว Y', plank: 'แผ่นสำเร็จ + topping' }[p.slab.type]} · ${model.meta?.slabs?.length ?? 0} แผง`],
+                      ['พื้น', `${{ 'two-way': 'สองทาง', 'one-way-x': 'ทางเดียว X', 'one-way-y': 'ทางเดียว Y', plank: 'แผ่นสำเร็จ + topping', 'post-tensioned': 'โพสเทนชัน (ประมาณโหลดลงคาน)' }[p.slab.type]} · ${model.meta?.slabs?.length ?? 0} แผง`],
                       ['Load case', model.cases.map((c) => c.id).join(', ')],
                       ['Load combination', `${model.combos.length} ชุด`],
                       ['แรงเฉือนฐาน (สถิตเทียบเท่า)', `${fmt(model.meta?.baseShear ?? 0, 1)} kN`],
@@ -126,8 +123,8 @@ export default function Wizard({ initial, onClose, onDone }: { initial: Building
             )}
           </div>
           <div style={{ flex: '1 1 320px', minHeight: 320, position: 'relative', borderRadius: 14, overflow: 'hidden', border: '1px solid var(--line)' }}>
-            <Viewport model={model} result={null} display="none" hero opts={{ extrude: true, shrink: false, grid: false, stories: false, axes: false, slabs: true }} />
-            <span className="chip" style={{ position: 'absolute', left: 10, top: 10 }}>{model.members.length} ชิ้นส่วน</span>
+            {model && <Viewport model={model} result={null} display="none" hero opts={{ extrude: true, shrink: false, grid: false, stories: false, axes: false, slabs: true }} />}
+            <span className="chip" style={{ position: 'absolute', left: 10, top: 10 }}>{model ? `${model.members.length} ชิ้นส่วน` : `${nodeCount.toLocaleString()} จุดต่อ`}</span>
           </div>
         </div>
         <div style={{ display: 'flex', gap: 10, padding: '14px 20px', borderTop: '1px solid var(--line)', justifyContent: 'space-between' }}>
@@ -135,7 +132,7 @@ export default function Wizard({ initial, onClose, onDone }: { initial: Building
           {step < STEPS.length - 1 ? (
             <button className="btn btn-primary" onClick={() => setStep(step + 1)}>ถัดไป<ChevronRight size={16} /></button>
           ) : (
-            <button className="btn btn-primary" onClick={() => onDone(p)}><Check size={16} />สร้างโมเดลและวิเคราะห์</button>
+            <button className="btn btn-primary" title="สร้างแยกจากไฟล์โปรเจกต์เดิม" disabled={!model} onClick={() => onDone(p)}><Check size={16} />สร้างโมเดลและวิเคราะห์</button>
           )}
         </div>
       </div>

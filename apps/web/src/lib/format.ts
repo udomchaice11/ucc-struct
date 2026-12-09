@@ -19,7 +19,7 @@ export function parseList(text: string): number[] | null {
     if (!m) return null;
     const v = parseFloat(m[1]);
     const n = m[2] ? parseInt(m[2], 10) : 1;
-    if (!(v > 0) || n < 1 || n > 60) return null;
+    if (!Number.isFinite(v) || !(v > 0) || n < 1 || n > 6000 || out.length + n > 6000) return null;
     for (let i = 0; i < n; i++) out.push(v);
   }
   return out.length ? out : null;

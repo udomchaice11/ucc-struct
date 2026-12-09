@@ -1,3 +1,4 @@
+export const DEVELOPER_NAME = 'อุดมชัย ไชยยะ';
 export const APP_NAME = 'UCC STRUCT';
 export const APP_VERSION = '0.4.0';
 

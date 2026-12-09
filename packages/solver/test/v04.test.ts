@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  analyze, applyOps, defaultBuilding, generateBuilding, findBay, thaiSeismic, dpt1311Pressure, ministerialWind,
+  analyze, designSlab, applyOps, defaultBuilding, generateBuilding, findBay, thaiSeismic, dpt1311Pressure, ministerialWind,
   designPileCap, defaultPileCap, designMat, defaultMat, equilibriumChecks, memberHandCheck, tributaryChecks, appliedTotals, rcmOrder,
 } from '../src';
 
@@ -93,4 +93,45 @@ describe('hand checks and ordering', () => {
     const order = rcmOrder(n, (add) => { for (let k = 0; k < n - 1; k++) add((k * 7) % n, ((k + 1) * 7) % n); });
     expect(new Set(order).size).toBe(n);
   });
+});
+
+describe('Editable grids and post-tensioned floor models', () => {
+  it('generates 12 bays in both directions and 12 stories at a user-defined origin', () => {
+    const widths = Array(12).fill(5);
+    const model = generateBuilding({
+      ...defaultBuilding, xSpans: widths, ySpans: widths, storyHeights: Array(12).fill(3),
+      gridOrigin: { x: -4.25, y: 2.5 },
+    });
+    expect(model.nodes).toHaveLength(13 ** 3);
+    expect(new Set(model.nodes.map((node) => node.id)).size).toBe(model.nodes.length);
+    expect(model.meta?.gridX?.[0].x).toBe(-4.25);
+    expect(model.meta?.gridY?.[0].y).toBe(2.5);
+    expect(model.meta?.slabs?.[0]).toMatchObject({ x0: -4.25, y0: 2.5 });
+  });
+
+  it('transfers PT slab gravity load to four beams and leaves tendon design unchecked', () => {
+    const model = generateBuilding({
+      ...defaultBuilding, slab: { ...defaultBuilding.slab, type: 'post-tensioned', t: 0.24 },
+    });
+    const slab = model.meta!.slabs![0];
+    const loads = model.memberLoads.filter((load) => load.src === slab.id && load.case === 'DL');
+    expect(new Set(loads.map((load) => load.member)).size).toBe(4);
+    expect(loads.length).toBeGreaterThan(0);
+    expect(designSlab(model, slab)).toMatchObject({ status: 'warn', short: { bars: '—' } });
+  });
+  it('replaces a floor panel and its previous loads without changing the panel ID', () => {
+    const base = small();
+    const panel = base.meta!.slabs![0];
+    const { model } = applyOps(base, [{
+      op: 'slab', replaceId: panel.id, ...panel, type: 'post-tensioned', t: 0.25, sdl: 0, ll: 0,
+    }]);
+    const panels = model.meta!.slabs!.filter((slab) => slab.id === panel.id);
+    expect(panels).toHaveLength(1);
+    expect(panels[0]).toMatchObject({ type: 'post-tensioned', dead: 6, live: 0 });
+    const loads = model.memberLoads.filter((load) => load.src === panel.id);
+    expect(new Set(loads.map((load) => load.case))).toEqual(new Set(['DL']));
+    expect(new Set(loads.map((load) => load.member)).size).toBe(4);
+    expect(base.meta!.slabs![0].type).toBe('two-way');
+  });
+
 });
