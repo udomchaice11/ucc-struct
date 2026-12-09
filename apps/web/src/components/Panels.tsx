@@ -58,7 +58,7 @@ export function ModelPanel({ params, set, model, ops, removeOp, focusZ, setFocus
   );
 }
 
-export function LoadsPanel({ params, set, model, resId, setResId }: { params: BuildingParams; set: Set; model: Model; resId: string; setResId: (id: string) => void }) {
+export function LoadsPanel({ params, set, model, resId, source, onResult }: { params: BuildingParams; set: Set; model: Model; resId: string; source: 'case' | 'combo'; onResult: (source: 'case' | 'combo', id: string) => void }) {
   return (
     <>
       <div style={grid2}>
@@ -72,11 +72,11 @@ export function LoadsPanel({ params, set, model, resId, setResId }: { params: Bu
       <LateralFields p={params} set={set} model={model} />
       <div>
         <H3>Load case</H3>
-        {model.cases.map((c) => <button key={c.id} onClick={() => setResId(c.id)} style={{ width: '100%', display: 'flex', justifyContent: 'space-between', gap: 8, padding: '6px 8px', borderRadius: 8, border: '1px solid', borderColor: resId === c.id ? 'color-mix(in srgb, var(--acc) 40%, transparent)' : 'transparent', background: resId === c.id ? 'var(--acc-soft)' : 'transparent', fontSize: 13.5, textAlign: 'left' }}><span className="num" style={{ color: 'var(--acc)' }}>{c.id}</span><span className="mute">{c.name}</span></button>)}
+        {model.cases.map((c) => <button key={c.id} onClick={() => onResult('case', c.id)} style={{ width: '100%', display: 'flex', justifyContent: 'space-between', gap: 8, padding: '6px 8px', borderRadius: 8, border: '1px solid', borderColor: source === 'case' && resId === c.id ? 'color-mix(in srgb, var(--acc) 40%, transparent)' : 'transparent', background: source === 'case' && resId === c.id ? 'var(--acc-soft)' : 'transparent', fontSize: 13.5, textAlign: 'left' }}><span className="num" style={{ color: 'var(--acc)' }}>{c.id}</span><span className="mute">{c.name}</span></button>)}
       </div>
       <div>
         <H3>Load combination</H3>
-        {model.combos.map((c) => <button key={c.id} onClick={() => setResId(c.id)} style={{ width: '100%', display: 'flex', justifyContent: 'space-between', gap: 8, padding: '6px 8px', borderRadius: 8, border: '1px solid', borderColor: resId === c.id ? 'color-mix(in srgb, var(--acc) 40%, transparent)' : 'transparent', background: resId === c.id ? 'var(--acc-soft)' : 'transparent', fontSize: 13.5, textAlign: 'left' }}><span className="num">{c.id}</span><span className="num mute">{c.name}</span></button>)}
+        {model.combos.map((c) => <button key={c.id} onClick={() => onResult('combo', c.id)} style={{ width: '100%', display: 'flex', justifyContent: 'space-between', gap: 8, padding: '6px 8px', borderRadius: 8, border: '1px solid', borderColor: source === 'combo' && resId === c.id ? 'color-mix(in srgb, var(--acc) 40%, transparent)' : 'transparent', background: source === 'combo' && resId === c.id ? 'var(--acc-soft)' : 'transparent', fontSize: 13.5, textAlign: 'left' }}><span className="num">{c.id}</span><span className="num mute">{c.name}</span></button>)}
       </div>
     </>
   );
@@ -184,64 +184,76 @@ export function AnalysisPanel({ a, model, result, warnings, runDim, units = 'kN'
 }
 
 type DTab = 'beam' | 'column' | 'slab' | 'footing' | 'marks';
-const STC: Record<Status, string> = { ok: 'ok', warn: 'warn', fail: 'bad' };
+const designStatus: Record<Status, { label: string; order: number }> = {
+  ok: { label: 'ผ่าน', order: 2 }, warn: { label: 'ตรวจเพิ่ม', order: 1 }, fail: { label: 'ไม่ผ่าน', order: 0 },
+};
+type DesignRow = { id: string; title: string; status: Status; ratio?: number; detail: string; notes: string[]; members?: string[] };
 
-export function DesignPanel({ ds, onPick, onReport }: { ds: DesignSummary; onPick: (ids: string[]) => void; onReport: () => void }) {
-  const [t, setT] = useState<DTab>(ds.columns.length ? 'column' : 'beam');
+export function DesignPanel({ ds, names, onPick, onReport }: {
+  ds: DesignSummary; names: Model['members']; onPick: (ids: string[]) => void; onReport: () => void;
+}) {
+  const [tab, setTab] = useState<DTab>('beam');
+  const [status, setStatus] = useState<Status | 'all'>('all');
+  const [query, setQuery] = useState('');
+  const memberNames = useMemo(() => new Map(names.map((member) => [member.id, member.name || member.id])), [names]);
   const all = [...ds.beams, ...ds.columns, ...ds.slabs, ...ds.footings];
-  const n = (s: Status) => all.filter((x) => x.status === s).length;
-  return (
-    <>
-      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-        <span className="chip ok"><span className="dot" />ผ่าน {n('ok')}</span>
-        <span className="chip warn"><span className="dot" />ตรวจเพิ่ม {n('warn')}</span>
-        <span className="chip bad"><span className="dot" />ไม่ผ่าน {n('fail')}</span>
-        <span className="chip num">{fmt(ds.ms, 0)} ms</span>
+  const maxRatio = Math.max(0, ...[...ds.beams, ...ds.columns].map((item) => item.ratio).filter(Number.isFinite));
+  const tabs: { id: DTab; label: string; count: number }[] = [
+    { id: 'beam', label: 'คาน', count: ds.beams.length }, { id: 'column', label: 'เสา', count: ds.columns.length },
+    { id: 'slab', label: 'พื้น', count: ds.slabs.length }, { id: 'footing', label: 'ฐาน', count: ds.footings.length },
+    { id: 'marks', label: 'กลุ่ม', count: ds.groups.length },
+  ];
+  const lists: Record<DTab, DesignRow[]> = {
+    beam: ds.beams.map((beam) => ({ ...beam, title: memberNames.get(beam.id) ?? beam.id, members: [beam.id],
+      detail: `${beam.b} × ${beam.h} mm · บน i ${beam.barsTopI.label} / j ${beam.barsTopJ.label} · ล่าง ${beam.barsBot.label} · ${beam.stirrup} @ ${beam.s} mm` })),
+    column: ds.columns.map((column) => ({ ...column, title: memberNames.get(column.id) ?? column.id, members: [column.id],
+      detail: `${column.b} × ${column.h} mm · ${column.bars.label} · ${column.tie} @ ${column.s} mm · ${column.governing}` })),
+    slab: ds.slabs.map((slab) => ({ ...slab, title: slab.id,
+      detail: `หนา ${fmt(slab.t * 1000, 0)} mm · ทางสั้น ${slab.short.bars} · ทางยาว ${slab.long.bars}` })),
+    footing: ds.footings.map((footing) => ({ ...footing, id: footing.node, title: footing.node,
+      detail: `${fmt(footing.B)} × ${fmt(footing.B)} m · หนา ${fmt(footing.h)} m · ${footing.bars}` })),
+    marks: ds.groups.flatMap((group) => {
+      const item = group.beam ?? group.column;
+      return item ? [{ ...item, id: group.name, title: group.name, members: group.members,
+        detail: `${group.members.length} ชิ้น · หน้าตัด ${item.b} × ${item.h} mm` }] : [];
+    }),
+  };
+  const search = query.trim().toLocaleLowerCase();
+  const rows = lists[tab].filter((row) => (status === 'all' || row.status === status) && `${row.title} ${row.id}`.toLocaleLowerCase().includes(search))
+    .sort((a, b) => designStatus[a.status].order - designStatus[b.status].order || (b.ratio ?? 0) - (a.ratio ?? 0));
+  return <>
+    <div className="design-review__overview">
+      <h2>ผลตรวจออกแบบ</h2>
+      <div className="design-review__totals">
+        {(Object.keys(designStatus) as Status[]).map((key) => <button className={`review-metric review-metric--${key}`} key={key} type="button"
+          aria-pressed={status === key} onClick={() => setStatus(status === key ? 'all' : key)}>
+          <strong>{all.filter((item) => item.status === key).length}</strong><span>{designStatus[key].label}</span>
+        </button>)}
       </div>
-      <button className="btn btn-primary" onClick={onReport}>เปิดรายการคำนวณ (พิมพ์เป็น PDF ได้)</button>
-      <div className="seg">
-        {([['beam', `คาน ${ds.beams.length}`], ['column', `เสา ${ds.columns.length}`], ['slab', `พื้น ${ds.slabs.length}`], ['footing', `ฐานราก ${ds.footings.length}`], ['marks', `กลุ่ม ${ds.groups.length}`]] as [DTab, string][]).map(([k, l]) => <button key={k} aria-pressed={t === k} onClick={() => setT(k)}>{l}</button>)}
-      </div>
-      <div className="scroll">
-        {t === 'beam' && (
-          <table className="table nowrap">
-            <thead><tr><th>คาน</th><th>บน</th><th>ล่าง</th><th>ปลอก</th><th className="r">R</th></tr></thead>
-            <tbody>{[...ds.beams].sort((x, y) => y.ratio - x.ratio).map((d) => <tr key={d.id} className="click" onClick={() => onPick([d.id])}><td className="num" style={{ fontSize: 12 }}>{d.id}</td><td className="num" style={{ fontSize: 12 }}>{(d.barsTopI.As >= d.barsTopJ.As ? d.barsTopI : d.barsTopJ).label}</td><td className="num" style={{ fontSize: 12 }}>{d.barsBot.label}</td><td className="num" style={{ fontSize: 12 }}>{d.stirrup}@{d.s}</td><td className="r"><span className={`chip ${STC[d.status]}`}>{ratioText(d.ratio)}</span></td></tr>)}</tbody>
-          </table>
-        )}
-        {t === 'column' && (ds.columns.length ? (
-          <table className="table nowrap">
-            <thead><tr><th>เสา</th><th>เหล็กยืน</th><th>ปลอก</th><th className="r">Pu</th><th className="r">R</th></tr></thead>
-            <tbody>{[...ds.columns].sort((x, y) => y.ratio - x.ratio).map((c) => <tr key={c.id} className="click" onClick={() => onPick([c.id])}><td className="num" style={{ fontSize: 12 }}>{c.id}</td><td className="num" style={{ fontSize: 12 }}>{c.bars.label}</td><td className="num" style={{ fontSize: 12 }}>{c.tie}@{c.s}</td><td className="r num" style={{ fontSize: 12 }}>{fmt(c.Pu, 0)}</td><td className="r"><span className={`chip ${STC[c.status]}`}>{ratioText(c.ratio)}</span></td></tr>)}</tbody>
-          </table>
-        ) : <p className="dim" style={{ fontSize: 13 }}>โหมด XY ไม่มีเสาในโมเดล รัน 3D เพื่อออกแบบเสาและฐานราก</p>)}
-        {t === 'slab' && (
-          <table className="table nowrap">
-            <thead><tr><th>แผง</th><th>t cm</th><th>ทางสั้น</th><th>ทางยาว</th><th></th></tr></thead>
-            <tbody>{ds.slabs.map((s) => <tr key={s.id} title={s.notes.join('\n')}><td className="num" style={{ fontSize: 12 }}>{s.id}</td><td className="num" style={{ fontSize: 12 }}>{fmt(s.t * 100, 0)}</td><td className="num" style={{ fontSize: 12 }}>{s.short.bars}</td><td className="num" style={{ fontSize: 12 }}>{s.long.bars}</td><td><span className={`chip ${STC[s.status]}`}><span className="dot" /></span></td></tr>)}</tbody>
-          </table>
-        )}
-        {t === 'marks' && (ds.groups.length ? (
-          <table className="table nowrap">
-            <thead><tr><th>mark</th><th className="r">ชิ้น</th><th>เหล็กเสริม</th><th>ปลอก</th><th className="r">R</th></tr></thead>
-            <tbody>{ds.groups.map((g) => {
-              const d = g.beam ?? g.column!;
-              const bars = g.beam ? `${g.beam.barsTopI.label} / ${g.beam.barsBot.label}` : g.column!.bars.label;
-              const st = g.beam ? `${g.beam.stirrup}@${g.beam.s}` : `${g.column!.tie}@${g.column!.s}`;
-              return <tr key={g.name} className="click" onClick={() => onPick(g.members)}><td><strong>{g.name}</strong> <span className="dim" style={{ fontSize: 12 }}>{d.b}×{d.h}</span></td><td className="r num">{g.members.length}</td><td className="num" style={{ fontSize: 12 }}>{bars}</td><td className="num" style={{ fontSize: 12 }}>{st}</td><td className="r"><span className={`chip ${STC[d.status]}`}>{ratioText(d.ratio)}</span></td></tr>;
-            })}</tbody>
-          </table>
-        ) : <p className="dim" style={{ fontSize: 13 }}>ยังไม่มีกลุ่มออกแบบ · เลือกชิ้นส่วนแล้วใช้ Assign › กลุ่มออกแบบ (mark) เพื่อให้ได้ตารางเหล็กแบบ B1, C1</p>)}
-        {t === 'footing' && (ds.footings.length ? (
-          <table className="table nowrap">
-            <thead><tr><th>ฐาน</th><th className="r">B m</th><th className="r">h m</th><th>เหล็ก</th><th></th></tr></thead>
-            <tbody>{ds.footings.map((f) => <tr key={f.node}><td className="num" style={{ fontSize: 12 }}>{f.node}</td><td className="r num" style={{ fontSize: 12 }}>{fmt(f.B, 2)}</td><td className="r num" style={{ fontSize: 12 }}>{fmt(f.h, 2)}</td><td className="num" style={{ fontSize: 12 }}>{f.bars.replace(' ทั้งสองทาง', '')}</td><td><span className={`chip ${STC[f.status]}`}><span className="dot" /></span></td></tr>)}</tbody>
-          </table>
-        ) : <p className="dim" style={{ fontSize: 13 }}>ไม่มีฐานรากในโหมดนี้</p>)}
-      </div>
-      <p className="dim" style={{ fontSize: 12.5, margin: 0 }}>R = อัตราส่วนความต้องการต่อกำลัง · คลิกแถวเพื่อดูหน้าตัดเหล็กเสริม · เลือก "อัตราส่วนออกแบบ" ที่แถบล่างเพื่อระบายสีทั้งโมเดล</p>
-    </>
-  );
+      <p>อัตราส่วนสูงสุดคาน–เสา <strong>{maxRatio ? ratioText(maxRatio) : '—'}</strong></p>
+      <button className="btn btn-primary" onClick={onReport}>เปิดรายการคำนวณ A4</button>
+    </div>
+    <div className="seg" role="group" aria-label="ชนิดชิ้นส่วนออกแบบ">
+      {tabs.map((item) => <button key={item.id} aria-pressed={tab === item.id} onClick={() => setTab(item.id)}>{item.label} {item.count}</button>)}
+    </div>
+    <input className="input" aria-label="ค้นหาชิ้นส่วนออกแบบ" placeholder="ค้นหาชื่อหรือเบอร์ชิ้นส่วน" value={query} onChange={(event) => setQuery(event.target.value)} />
+    {status !== 'all' && <button className="chip" onClick={() => setStatus('all')}>ล้างตัวกรอง · {designStatus[status].label}</button>}
+    {rows.length === 0 && <p className="mute">ไม่มีชิ้นส่วนตามตัวกรองนี้</p>}
+    <div className="design-review__list">
+      {rows.map((row) => <article key={row.id} className={`review-row review-row--${row.status}`}>
+        <div className="review-row__title">
+          {row.members?.length ? <button className="review-row__member" onClick={() => onPick(row.members!)}>{row.title}</button> : <strong>{row.title}</strong>}
+          <span className="review-row__status">{designStatus[row.status].label}</span>
+        </div>
+        <div className="mute">{row.detail}</div>
+        {row.ratio !== undefined && <div className="review-row__ratio">
+          <span>Demand / Capacity</span><meter min={0} max={Math.max(1, Number.isFinite(row.ratio) ? row.ratio : 1)} value={Number.isFinite(row.ratio) ? row.ratio : 1} />
+          <strong className="num">{ratioText(row.ratio)}</strong>
+        </div>}
+        {!!row.notes.length && row.status !== 'ok' && <p className="review-row__note">{row.notes[0]}</p>}
+      </article>)}
+    </div>
+  </>;
 }
 
 export function BenchPanel() {

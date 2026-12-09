@@ -5,7 +5,7 @@ import {
 } from 'lucide-react';
 import {
   applyOps, defaultBuilding, designAll, findBay, floorModel, generateBuilding, io, normalizeParams,
-  type BuildingParams, type DesignSummary, type Model, type Op,
+  type BuildingParams, type DesignSummary, type Model, type Op, type Status,
 } from '@udomstr/solver';
 import { api, type Backend, type User } from '../api';
 import { APP_VERSION, DEVELOPER_NAME, Logo } from '../components/Brand';
@@ -22,6 +22,7 @@ import MenuBar, { type Menu } from '../components/MenuBar';
 import OpDialog, { type DialogKind } from '../components/OpDialog';
 import { AnalysisPanel, BenchPanel, DesignPanel, GroupsPanel, LoadsPanel, MaterialsPanel, ModelPanel, ModulesPanel } from '../components/Panels';
 import Report from '../components/Report';
+import ResultsDock, { type DisplacementAxis, type ResultLayer, type ResultSource } from '../components/ResultsDock';
 import { SlabFields, ptScope } from '../components/SlabFields';
 import { continuousBeamLine } from '../lib/beamPattern';
 import { checkModel } from '../lib/checkModel';
@@ -32,14 +33,14 @@ import StoryPlans from '../components/StoryPlans';
 import CrossCheckPanel from '../components/Checks';
 import AiPanel, { type AiAction } from '../components/AiPanel';
 import { NumField, Seg } from '../components/Fields';
-import { HEAT_CSS, RATIO_CSS } from '../lib/colormap';
+import { HEAT_CSS } from '../lib/colormap';
 import { download, safeName } from '../lib/download';
 import type { AnalysisReply } from '../lib/analysis.worker';
 import { FORCE_LABEL, fmt } from '../lib/format';
 import type { Theme } from '../lib/theme';
 import { UNIT_SYS, unitOf, type UnitSys } from '../lib/units';
 
-type Form = 'foundations' | 'modelCheck' | 'massSource' | 'ptLayout' | 'memberLoads' | 'lateral' | 'roof' | 'loadDefinitions' | 'memberName' | 'reactions' | 'model' | 'grid' | 'materials' | 'sections' | 'loads' | 'groups' | 'analysis' | 'design' | 'bench' | 'modules' | 'shortcuts' | 'about' | 'plans' | 'checks' | 'ai' | 'slabs' | 'start';
+type Form = 'foundations' | 'modelCheck' | 'massSource' | 'ptLayout' | 'memberLoads' | 'lateral' | 'roof' | 'loadDefinitions' | 'memberName' | 'reactions' | 'model' | 'grid' | 'materials' | 'sections' | 'loads' | 'groups' | 'analysis' | 'bench' | 'modules' | 'shortcuts' | 'about' | 'plans' | 'checks' | 'ai' | 'slabs' | 'start';
 type ColorMode = 'type' | 'section' | 'group' | 'custom';
 type SlabDraw = { type: 'two-way' | 'one-way-x' | 'one-way-y' | 'post-tensioned'; t: number; sdl: number; ll: number };
 const START_SEEN = 'ucc.start.seen';
@@ -55,15 +56,16 @@ function Tb({ icon, label, onClick, pressed, disabled, title }: { icon: ReactNod
 
 function Legend({ legend, units }: { legend: Legend; units: UnitSys }) {
   const U = UNIT_SYS[units];
+  if (legend.key === 'design') return <div className="legend-float design-legend">
+    <span data-status="ok">ผ่าน</span><span data-status="warn">ตรวจเพิ่ม</span><span data-status="fail">ไม่ผ่าน</span><span>เทา · ยังไม่มีผล</span>
+  </div>;
   const forceKey = ['N', 'V2', 'V3', 'T', 'M2', 'M3'].includes(legend.key);
-  return (
-    <div className="legend-float">
-      <span className="mute">{FORCE_LABEL[legend.key]}</span>
-      <span className="num dim">{legend.key === 'design' ? '0' : fmt(legend.min * (forceKey ? U.f : 1), 1)}</span>
-      <span style={{ width: 120, height: 8, borderRadius: 6, background: legend.key === 'design' ? RATIO_CSS : HEAT_CSS }} />
-      <span className="num dim">{legend.key === 'design' ? '1.0+' : `${fmt(legend.max * (forceKey ? U.f : 1), legend.key === 'stress' ? 2 : 1)} ${unitOf(units, legend.key) || (legend.key === 'stress' ? 'MPa' : 'mm')}`}</span>
-    </div>
-  );
+  return <div className="legend-float">
+    <span className="mute">{FORCE_LABEL[legend.key]}</span>
+    <span className="num dim">{fmt(legend.min * (forceKey ? U.f : 1), 1)}</span>
+    {forceKey ? <span className="mute">ไดอะแกรม ลบ / บวก</span> : <span style={{ width: 100, height: 8, borderRadius: 6, background: HEAT_CSS }} />}
+    <span className="num dim">{fmt(legend.max * (forceKey ? U.f : 1), legend.key === 'stress' ? 2 : 1)} {unitOf(units, legend.key) || (legend.key === 'stress' ? 'MPa' : 'mm')}</span>
+  </div>;
 }
 
 export default function Workspace({ user, backend, projectId, onHome, theme, setTheme }: { user: User; backend: Backend; projectId?: string; onHome: () => void; theme: Theme; setTheme: (t: Theme) => void }) {
@@ -78,7 +80,10 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
   const [wins, setWins] = useState(() => ({ d3: true, plan: typeof window === 'undefined' || window.innerWidth >= 1000 }));
   const [slabDraw, setSlabDraw] = useState<SlabDraw>({ type: 'two-way', t: 0.12, sdl: 1.5, ll: 2.5 });
   const [serverAi, setServerAi] = useState(false);
-  const [resId, setResId] = useState('U2');
+  const [resultChoice, setResultChoice] = useState<{ source: ResultSource; id: string }>({ source: 'combo', id: 'U2' });
+  const resultMemory = useRef({ case: '', combo: 'U2' });
+  const [showResults, setShowResults] = useState(true);
+  const [reviewTab, setReviewTab] = useState<'summary' | 'member'>('summary');
   const [display, setDisplay] = useState<Display>('none');
   const [scale, setScale] = useState(1);
   const [selected, setSelected] = useState<string[]>([]);
@@ -90,7 +95,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
   const [appliedCase, setAppliedCase] = useState('');
   const [showAppliedLoads, setShowAppliedLoads] = useState(true);
   const [lateralCase, setLateralCase] = useState<LateralCaseId>('EX');
-  const [displacement, setDisplacement] = useState<'X' | 'Y'>();
+  const [displacement, setDisplacement] = useState<DisplacementAxis>();
   const [slabGrid, setSlabGrid] = useState(false);
   const [reactionView, setReactionView] = useState<ReactionView>({ component: 2, mode: 'color' });
   const [memberName, setMemberName] = useState('');
@@ -154,6 +159,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
     setCompletedRun(null);
     setDesignOn(false);
     setDisplay('none');
+    setDisplacement(undefined);
     setReport(false);
   };
   const runAnalysis = (dimension: '3D' | 'XY') => {
@@ -215,10 +221,46 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
   const ds = useMemo(() => (designOn && a ? designAll(model, a) : null), [designOn, a, model]);
   const startDesign = () => {
     if (!a) { setToast('กด Run และรอผลวิเคราะห์ของโมเดลปัจจุบันก่อนออกแบบ'); return; }
-    setDesignOn(true); setDisplay('design'); setSide(true); setSelected([]); setSelNodes([]);
+    closeForm('reactions'); closeForm('lateral'); closeForm('memberLoads');
+    setDisplacement(undefined);
+    setDesignOn(true); setDisplay('design'); setShowResults(true); setSide(true); setReviewTab('summary');
   };
-  const rid = a && !(a.combos[resId] || a.cases[resId]) ? (model.combos[0]?.id ?? model.cases[0]?.id ?? '') : resId;
-  const result = a ? a.combos[rid] ?? a.cases[rid] ?? null : null;
+  const resultSource = !model.combos.length ? 'case' : !model.cases.length ? 'combo' : resultChoice.source;
+  const resultOptions = resultSource === 'case' ? model.cases : model.combos;
+  const rid = resultOptions.find((item) => item.id === resultChoice.id)?.id ?? resultOptions[0]?.id ?? '';
+  const result = (resultSource === 'case' ? a?.cases[rid] : a?.combos[rid]) ?? null;
+  const selectResult = (source: ResultSource, id: string) => {
+    resultMemory.current[source] = id;
+    setResultChoice({ source, id });
+  };
+  const resultCaption = result && (displacement ? `U${displacement} · ${rid}`
+    : display === 'design' ? 'ผลตรวจออกแบบ'
+    : display === 'beam-deflection' ? `แอ่นตัวคาน · ${rid}`
+    : display === 'none' ? '' : `${display} · ${rid}`);
+  const layer: ResultLayer = display === 'design' && ds ? 'design'
+    : forms.includes('reactions') && result ? 'reaction'
+    : forms.includes('memberLoads') ? 'loads'
+    : display === 'deformed' || display === 'beam-deflection' || displacement ? 'movement'
+    : display === 'none' || display === 'design' ? 'model' : 'force';
+  const chooseView = (next: Display, axis?: DisplacementAxis) => {
+    closeForm('reactions');
+    closeForm('lateral');
+    closeForm('memberLoads');
+    setDisplacement(axis);
+    setDisplay(next);
+    setShowResults(true);
+  };
+  const chooseLayer = (next: ResultLayer) => {
+    if (next === 'design') { startDesign(); return; }
+    if (next === 'loads') { chooseView('none'); showMemberLoads(appliedMode, loadTarget); return; }
+    if (next === 'reaction') { chooseView('none'); openForm('reactions'); return; }
+    chooseView(next === 'force' ? 'M3' : next === 'movement' ? 'beam-deflection' : 'none');
+  };
+  const designStatuses = useMemo(() => {
+    const statuses = new Map<string, Status>();
+    for (const item of [...(ds?.beams ?? []), ...(ds?.columns ?? [])]) statuses.set(item.id, item.status);
+    return statuses;
+  }, [ds]);
   const ratios = useMemo(() => {
     const m = new Map<string, number>();
     ds?.beams.forEach((b) => m.set(b.id, b.ratio));
@@ -281,6 +323,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
     openForm('memberLoads');
   };
   const onPick = (id: string | null, additive: boolean) => {
+    if (id && display === 'design') setReviewTab('member');
     if (id && forms.includes('memberLoads') && appliedMode === 'frame' && full.members.some((item) => item.id === id && item.kind !== 'column')) setLoadTarget(id);
     if (!id) { if (!additive) { setSelected([]); setSelNodes([]); } return; }
     if (!additive) setSelNodes([]);
@@ -594,28 +637,28 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
       { label: 'Benchmark เทียบผลเฉลย…', run: () => openForm('bench') },
     ] },
     { label: 'Display', items: [
-      ...DISPLAYS.map((d) => ({ label: d.label, checked: display === d.id, run: () => (d.id === 'design' && !designOn ? startDesign() : setDisplay(d.id)) })),
+      ...DISPLAYS.map((d) => ({ label: d.label, checked: display === d.id, run: () => (d.id === 'design' ? startDesign() : chooseView(d.id)) })),
       { sep: true },
       { label: 'ที่มาและลูกศรแรงลม / แผ่นดินไหว…', checked: forms.includes('lateral'), run: () => {
         if (forms.includes('lateral')) closeForm('lateral');
         else openForm('lateral');
       } },
-      { label: 'การเคลื่อนตัวด้านข้าง', disabled: !result, items: (['X', 'Y'] as const).map((axis) => ({
+      { label: 'การเคลื่อนตัวด้านข้าง', disabled: !result, items: (['X', 'Y', 'Z'] as const).map((axis) => ({
         label: `U${axis} · mm`, checked: displacement === axis,
-        run: () => { setDisplay('none'); setDisplacement(displacement === axis ? undefined : axis); },
+        run: () => chooseView('none', displacement === axis ? undefined : axis),
       })) },
       { label: 'แสดงโหลดรายคาน / พื้น…', run: () => showMemberLoads(appliedMode, loadTarget) },
       { label: 'แรงปฏิกิริยาที่จุดต่อ…', checked: forms.includes('reactions'), disabled: !result, run: () => {
         if (forms.includes('reactions')) closeForm('reactions');
-        else { setDisplay('none'); openForm('reactions'); }
+        else chooseLayer('reaction');
       } },
       { label: 'ค่าแรงสูงสุดบนชิ้นส่วน', checked: vopts.forceValues, run: () => toggleOpt('forceValues') },
-      { label: 'ผลของ', items: [...model.combos.map((c) => ({ label: `${c.id} · ${c.name}`, checked: rid === c.id, run: () => setResId(c.id) })), { sep: true }, ...model.cases.map((c) => ({ label: c.id, checked: rid === c.id, run: () => setResId(c.id) }))] },
+      { label: 'ผลของ', items: [...model.combos.map((c) => ({ label: `${c.id} · ${c.name}`, checked: resultSource === 'combo' && rid === c.id, run: () => selectResult('combo', c.id) })), { sep: true }, ...model.cases.map((c) => ({ label: c.id, checked: resultSource === 'case' && rid === c.id, run: () => selectResult('case', c.id) }))] },
     ] },
     { label: 'Design', items: [
       { label: 'รันออกแบบ (Start Design)', icon: <Ruler size={14} />, run: startDesign, checked: designOn, disabled: !a },
       { label: 'ปิดผลออกแบบ', run: () => setDesignOn(false), disabled: !designOn },
-      { label: 'ผลออกแบบ · ตารางกลุ่มออกแบบ (B1, C1)…', run: () => { startDesign(); openForm('design'); }, disabled: !a },
+      { label: 'ผลออกแบบ · ตารางกลุ่มออกแบบ (B1, C1)…', run: startDesign, disabled: !a },
       { label: 'รายการคำนวณ', icon: <FileText size={14} />, run: () => setReport(true), disabled: !ds },
       { sep: true },
       { label: 'UCC Design · ส่งกลุ่มออกแบบ ชิ้นที่เลือก และฐานรากของจุดรองรับที่เลือก', run: () => sendToDesign() },
@@ -668,7 +711,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
     <Viewport model={full} result={result} display={display} scale={scale} selected={selected} onSelect={onPick} view={win === 1 ? 'top' : views[win]} units={units} lateralCase={forms.includes('lateral') ? lateralCase : undefined}
       displacement={display === 'none' ? displacement : undefined} resultModel={model} slabGrid={slabGrid}
       appliedCase={forms.includes('memberLoads') && showAppliedLoads ? appliedCaseId : undefined} appliedMode={appliedMode} reactionView={forms.includes('reactions') ? reactionView : undefined} viewNonce={nonce[win]}
-      onLegend={win === (show3d ? 0 : 1) ? setLegend : undefined} opts={vopts} theme={theme} ratios={ratios} colors={colors}
+      onLegend={win === (show3d ? 0 : 1) ? setLegend : undefined} opts={vopts} theme={theme} ratios={ratios} designStatuses={designStatuses} colors={colors}
       clipZ={win === 1 ? pz : null} mode={mode === 'select' && !(pickAppliedSlab && win === 1) ? 'select' : 'draw'} onPoint={onPoint} drawStart={drawStart}
       onHover={setHover} onActivate={() => setActive(win)} selectedNodes={selNodes} onSelectNode={onPickNode} />
   );
@@ -678,7 +721,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
     : selected.length ? `เลือก ${selected.length} ชิ้นส่วน` : selNodes.length ? `เลือก ${selNodes.length} จุดต่อ` : 'คลิกชิ้นส่วนหรือจุดต่อเพื่อดูข้อมูล · Shift/Ctrl เลือกเพิ่ม · PageUp/PageDown เปลี่ยนชั้น';
 
   return (
-    <div className="app-shell">
+    <div className={`app-shell${showResults ? ' with-results' : ''}`}>
       <div className="titlebar">
         <button className="icon-btn" style={{ width: 30, height: 28 }} onClick={onHome} aria-label="กลับหน้าแรก" title="กลับหน้าแรก"><Logo size={22} /></button>
         <strong style={{ fontFamily: 'var(--display)' }}>UCC STRUCT</strong>
@@ -725,20 +768,22 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
         <Tb icon={<Layers3 size={16} />} title="ระดับชั้น" pressed={vopts.stories} onClick={() => toggleOpt('stories')} />
         <Tb icon={<Axis3d size={16} />} title="แกน XYZ" pressed={vopts.axes} onClick={() => toggleOpt('axes')} />
         <span className="tb-sep" />
-        <select className="tb-select" aria-label="ผลของ" value={rid} onChange={(e) => setResId(e.target.value)} style={{ maxWidth: 190 }}>
-          <optgroup label="Combination">{model.combos.map((c) => <option key={c.id} value={c.id}>{c.id} · {c.name}</option>)}</optgroup>
-          <optgroup label="Load case">{model.cases.map((c) => <option key={c.id} value={c.id}>{c.id}</option>)}</optgroup>
-        </select>
-        {DISPLAYS.filter((d) => ['none', 'deformed', 'M3', 'V2'].includes(d.id)).map((d) => <Tb key={d.id} icon={null} label={d.label} title={`แสดง ${d.label}`} pressed={display === d.id} onClick={() => setDisplay(d.id)} />)}
-        <select className="tb-select" aria-label="แสดงผลอื่น" style={{ minWidth: 0, width: 92 }} value={['none', 'deformed', 'M3', 'V2'].includes(display) ? '' : display} onChange={(e) => { const v = e.target.value as Display; if (v === 'design' && !designOn) startDesign(); else if (v) setDisplay(v); }}>
-          <option value="">อื่น ๆ…</option>
-          {DISPLAYS.filter((d) => !['none', 'deformed', 'M3', 'V2'].includes(d.id)).map((d) => <option key={d.id} value={d.id}>{d.label}</option>)}
-        </select>
-        {(display === 'deformed' || ['M3', 'V2', 'T', 'M2', 'N'].includes(display)) && <input type="range" aria-label="สเกล" min={0.2} max={4} step={0.1} value={scale} onChange={(e) => setScale(parseFloat(e.target.value))} style={{ width: 80, accentColor: 'var(--acc)', flexShrink: 0 }} />}
+        <Tb icon={<LayoutGrid size={16} />} label="ผลวิเคราะห์" title="เปิดหรือปิดแท็บผลวิเคราะห์" pressed={showResults} onClick={() => setShowResults(!showResults)} />
         <span className="tb-sep" />
         <Tb icon={<Sparkles size={16} />} label="AI" title="ผู้ช่วย AI (Gemini)" onClick={() => openForm('ai')} />
         <Tb icon={<PanelRight size={16} />} title="แผงข้อมูลด้านขวา" pressed={side} onClick={() => setSide(!side)} />
       </div>
+
+      {showResults && <ResultsDock model={model} ready={!!a} layer={layer} display={display} axis={displacement} source={resultSource}
+        resultId={rid} scale={scale} showValues={!!vopts.forceValues} onLayer={chooseLayer} onDisplay={(value) => chooseView(value)}
+        onAxis={(axis) => axis === 'beam' ? chooseView('beam-deflection') : chooseView(axis ? 'none' : 'deformed', axis)}
+        onSource={(source) => {
+          resultMemory.current[resultSource] = rid;
+          const options = source === 'case' ? model.cases : model.combos;
+          const choice = options.find((option) => option.id === resultMemory.current[source]) ?? options[0];
+          if (choice) selectResult(source, choice.id);
+        }}
+        onResult={(id) => selectResult(resultSource, id)} onScale={setScale} onValues={() => toggleOpt('forceValues')} />}
 
       <div className="work">
         <div className="lefttools" role="toolbar" aria-label="เครื่องมือวาดและแก้ไข" aria-orientation="vertical">
@@ -761,7 +806,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
         <div className="windows" style={{ gridTemplateColumns: show3d && showPlan ? '1fr 1fr' : '1fr' }}>
           {show3d && (
             <div key="win-3d" className={`vwin ${active === 0 ? 'active' : ''}`} onPointerDown={() => setActive(0)}>
-              <div className="vwin-title">{{ '3d': '3-D View', top: 'X-Y Plan', front: 'X-Z Elevation', side: 'Y-Z Elevation' }[views[0]]}{result && display !== 'none' && <span style={{ marginLeft: 'auto' }}>{display} · {rid}</span>}</div>
+              <div className="vwin-title">{{ '3d': '3-D View', top: 'X-Y Plan', front: 'X-Z Elevation', side: 'Y-Z Elevation' }[views[0]]}{resultCaption && <span style={{ marginLeft: 'auto' }}>{resultCaption}</span>}</div>
               <div className="vwin-body">
                 {vp(0)}
                 {legend && <Legend legend={legend} units={units} />}
@@ -778,7 +823,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
                 </select>
                 <button className="icon-btn" style={{ width: 22, height: 22 }} onClick={() => stepStory(1)} aria-label="ชั้นบน (PageUp)" title="ชั้นบน (PageUp)"><ChevronUp size={14} /></button>
                 <button className="tb" style={{ height: 22 }} aria-pressed={!!vopts.slabLoadPaths} disabled={!vopts.slabs} onClick={() => toggleOpt('slabLoadPaths')}>Load Path</button>
-                {result && display !== 'none' && <span style={{ marginLeft: 'auto' }}>{display} · {rid}</span>}
+                {resultCaption && <span style={{ marginLeft: 'auto' }}>{resultCaption}</span>}
               </div>
               <div className="vwin-body">{vp(1)}{!show3d && legend && <Legend legend={legend} units={units} />}</div>
             </div>
@@ -786,9 +831,18 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
         </div>
 
         {side && (
-          <aside className="sidepanel" aria-label="ข้อมูลชิ้นส่วน">
-            <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: -6 }}><button className="icon-btn" style={{ width: 26, height: 26 }} onClick={() => setSide(false)} aria-label="ปิดแผงข้อมูล" title="ปิดแผงข้อมูล"><PanelRight size={15} /></button></div>
-            <Inspector model={model} result={result} design={ds} selected={selected} onSelect={setSelected} units={units} selectedNodes={selNodes} onSelectNodes={setSelNodes} onDesign={a ? startDesign : undefined} />
+          <aside className={`sidepanel ${layer === 'design' ? 'design-review' : ''}`} aria-label="ข้อมูลชิ้นส่วน">
+            <div className="design-review__header">
+              {layer === 'design' && ds && <div className="seg" role="group" aria-label="การตรวจผลออกแบบ">
+                <button aria-pressed={reviewTab === 'summary'} onClick={() => setReviewTab('summary')}>สรุปผล</button>
+                <button aria-pressed={reviewTab === 'member'} onClick={() => setReviewTab('member')}>รายละเอียดชิ้นส่วน</button>
+              </div>}
+              <button className="icon-btn" onClick={() => setSide(false)} aria-label="ปิดแผงข้อมูล" title="ปิดแผงข้อมูล"><PanelRight size={15} /></button>
+            </div>
+            {layer === 'design' && ds && <div className="design-review__body" hidden={reviewTab !== 'summary'}>
+              <DesignPanel ds={ds} names={full.members} onPick={(ids) => { setSelected(ids); setSelNodes([]); setReviewTab('member'); }} onReport={() => setReport(true)} />
+            </div>}
+            {(layer !== 'design' || !ds || reviewTab === 'member') && <Inspector model={model} result={result} design={ds} selected={selected} onSelect={setSelected} units={units} selectedNodes={selNodes} onSelectNodes={setSelNodes} onDesign={a ? startDesign : undefined} />}
           </aside>
         )}
       </div>
@@ -796,6 +850,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
       <div className="statusbar" role="status">
         <span style={{ flex: 1 }}>{status}</span>
         {roofWarning && <button className="tb warn" onClick={() => openForm('roof')}>ตรวจขอบเขตโหลดหลังคา</button>}
+        {result && display === 'beam-deflection' && <span>แอ่นตัวแนวดิ่งเทียบเส้นเชื่อมปลายคาน · mm</span>}
         {result && displacement && display === 'none' && <span>U{displacement} · ระยะในภาพขยาย · ตัวเลข mm</span>}
         {analysisPending && <span>กำลังวิเคราะห์โมเดล…</span>}
         {seismicSlabWarning && <button className="tb warn" disabled={!a || !result} onClick={() => openForm('analysis')}>ตรวจมวลแผ่นดินไหวหลังแก้พื้น</button>}
@@ -876,10 +931,9 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
         <Seg label="รูปแบบ" value={reactionView.mode} options={[{ v: 'color', l: 'สีและตัวเลข' }, { v: 'bars', l: 'กราฟแท่งและตัวเลข' }]} onChange={(mode) => setReactionView({ ...reactionView, mode })} />
         <p className="dim" style={{ margin: 0 }}>ส้มเป็นค่าบวก น้ำเงินเป็นค่าลบ · ดูแรงที่ฐานได้โดยเลือกชั้นฐานในแปลน</p>
       </FloatWin>}
-      {forms.includes('loads') && <FloatWin title="น้ำหนักบรรทุก · ลม · แผ่นดินไหว" onClose={() => closeForm('loads')} x={140} y={110} width={400}>{imported ? <p className="mute" style={{ margin: 0 }}>โมเดลนำเข้าใช้น้ำหนักจากไฟล์ เพิ่มน้ำหนักบนคานได้ที่ Model › Assign › น้ำหนักแผ่บนคาน</p> : <LoadsPanel params={params} set={set} model={full} resId={rid} setResId={setResId} />}</FloatWin>}
+      {forms.includes('loads') && <FloatWin title="น้ำหนักบรรทุก · ลม · แผ่นดินไหว" onClose={() => closeForm('loads')} x={140} y={110} width={400}>{imported ? <p className="mute" style={{ margin: 0 }}>โมเดลนำเข้าใช้น้ำหนักจากไฟล์ เพิ่มน้ำหนักบนคานได้ที่ Model › Assign › น้ำหนักแผ่บนคาน</p> : <LoadsPanel params={params} set={set} model={full} resId={rid} source={resultSource} onResult={selectResult} />}</FloatWin>}
       {forms.includes('groups') && <FloatWin title="กลุ่มชิ้นส่วน" onClose={() => closeForm('groups')} x={160} y={120} width={380}><GroupsPanel model={full} selected={selected} onSelect={setSelected} onSaveGroup={() => setDialog('group')} /></FloatWin>}
       {forms.includes('analysis') && a && result && <FloatWin title="ผลวิเคราะห์" onClose={() => closeForm('analysis')} x={180} y={120} width={400}><AnalysisPanel a={a} model={model} result={result} warnings={warnings} runDim={runDim} units={units} /></FloatWin>}
-      {forms.includes('design') && ds && <FloatWin title="ออกแบบคอนกรีตเสริมเหล็ก" onClose={() => closeForm('design')} x={70} y={110} width={460}><DesignPanel ds={ds} onPick={(ids) => { setSelected(ids); setDisplay('design'); }} onReport={() => setReport(true)} /></FloatWin>}
       {forms.includes('plans') && <FloatWin title="แปลนทุกชั้น (XY)" onClose={() => closeForm('plans')} x={90} y={110} width={Math.min(760, window.innerWidth - 120)}>
         <StoryPlans model={full} current={pz} onPick={(z) => { setPlanZ(z); if (!wins.plan) setWins((w) => ({ ...w, plan: true })); }} />
         <p className="dim" style={{ margin: 0, fontSize: 12.5 }}>คลิกแปลนเพื่อแสดงชั้นนั้นในหน้าต่างแปลน · คานลดระดับเป็นเส้นประสีส้ม · พื้นเป็นพื้นสีฟ้า</p>
@@ -926,7 +980,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
         <ol style={{ margin: 0, paddingLeft: 20, display: 'flex', flexDirection: 'column', gap: 8, fontSize: 14 }}>
           <li><strong>สร้างโมเดล</strong> · เริ่มแก้อาคารตั้งต้นได้จาก Define หรือเลือกอาคารตัวอย่างจาก File › วิซาร์ดและอาคารตัวอย่าง</li>
           <li><strong>ปรับโมเดล</strong> · Define › Grid &amp; Stories, Draw วาดคาน เสา พื้น, Assign จุดรองรับ คานลดระดับ น้ำหนัก</li>
-          <li><strong>ดูผลวิเคราะห์</strong> · กด Run หลังสร้างหรือแก้โมเดล แล้วเลือก Deformed, M3, V2 บนแถบเครื่องมือ · คลิกชิ้นส่วนหรือจุดต่อเพื่อดูแรง</li>
+          <li><strong>ดูผลวิเคราะห์</strong> · กด Run หลังสร้างหรือแก้โมเดล เปิดแถบผลวิเคราะห์ แล้วเลือกแรงภายใน การแอ่นตัว หรือแรงปฏิกิริยา พร้อม Load Case หรือ Load Combination ที่ต้องการ</li>
           <li><strong>ออกแบบ</strong> · กดปุ่ม "ออกแบบ" บนแถบเครื่องมือ แล้วดูชิ้นส่วนวิกฤตและเหล็กเสริม · รวมชิ้นเป็น mark B1, C1 ได้ที่ Assign</li>
           <li><strong>ตรวจและส่งงาน</strong> · Analyze › ตรวจสอบด้วยมือ, File › รายการคำนวณ, File › Export</li>
         </ol>
@@ -974,7 +1028,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
         setPlanZ(null);
         setToast('สร้างโมเดลใหม่แล้ว · กด Run เพื่อวิเคราะห์');
       }} />}
-      {report && a && ds && <Report model={model} params={params} a={a} ds={ds} ops={ops} warnings={warnings} engineer={user.name} onClose={() => setReport(false)} />}
+      {report && a && ds && <Report model={model} params={params} a={a} ds={ds} ops={ops} warnings={warnings} engineer={user.name} result={result} level={pz} selected={selected} onClose={() => setReport(false)} />}
       {toast && <div className="toast glass fadein" role="status" style={{ top: 112 }}>{toast}</div>}
       <div className="narrow-note glass" style={{ padding: 10, fontSize: 13 }}>UCC STRUCT ออกแบบให้ใช้บนคอมพิวเตอร์หรือ iPad แนวนอน</div>
     </div>

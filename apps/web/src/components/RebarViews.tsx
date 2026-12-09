@@ -21,13 +21,15 @@ function layers(bars: Bars): number[] {
 }
 
 /** Beam cross-section at the support (top bars) and midspan (bottom bars). b, h in mm. */
-export function BeamSection({ d, at = 'support', size = 170 }: { d: BeamDesign; at?: 'support' | 'mid'; size?: number }) {
+export function BeamSection({ d, at = 'support', size = 170 }: { d: BeamDesign; at?: 'support' | 'mid' | 'i' | 'j'; size?: number }) {
   const pad = 26;
   const k = (size - 2 * pad) / Math.max(d.b, d.h);
   const W = d.b * k, H = d.h * k;
   const x0 = (size - W) / 2, y0 = pad;
   const cov = 40 * k, ds = (d.stirrup === 'RB9' ? 9 : 10) * k;
-  const top = at === 'support' ? (d.barsTopI.As >= d.barsTopJ.As ? d.barsTopI : d.barsTopJ) : { ...d.barsTopI, n: 2, label: `2-DB${d.barsTopI.d} ต่อเนื่อง`, layers: 1 };
+  const top = at === 'i' ? d.barsTopI : at === 'j' ? d.barsTopJ
+    : at === 'support' ? (d.barsTopI.As >= d.barsTopJ.As ? d.barsTopI : d.barsTopJ)
+    : { ...d.barsTopI, n: 2, label: `2-DB${d.barsTopI.d} ต่อเนื่อง`, layers: 1 };
   const bot = d.barsBot;
   const inner0 = x0 + cov + ds, inner1 = x0 + W - cov - ds;
   const items: JSX.Element[] = [];
@@ -39,7 +41,7 @@ export function BeamSection({ d, at = 'support', size = 170 }: { d: BeamDesign; 
       <rect x={x0 + cov} y={y0 + cov} width={W - 2 * cov} height={H - 2 * cov} rx={3} fill="none" stroke="var(--mute)" strokeWidth={Math.max(1, ds * 0.8)} />
       {items}
       <text x={size / 2} y={y0 - 8} textAnchor="middle" fontSize="11" fill="var(--mute)" fontFamily="var(--mono)">{d.b} × {d.h}</text>
-      <text x={size / 2} y={y0 + H + 16} textAnchor="middle" fontSize="11" fill={INK} fontFamily="var(--mono)">{at === 'support' ? `บน ${top.label}` : `ล่าง ${bot.label}`}</text>
+      <text x={size / 2} y={y0 + H + 16} textAnchor="middle" fontSize="11" fill={INK} fontFamily="var(--mono)">{at === 'mid' ? `ล่าง ${bot.label}` : `บน ${top.label}`}</text>
       <text x={size / 2} y={y0 + H + 30} textAnchor="middle" fontSize="10.5" fill="var(--mute)" fontFamily="var(--mono)">{d.stirrup} @ {d.s} mm</text>
     </svg>
   );

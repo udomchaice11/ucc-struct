@@ -5,13 +5,13 @@ import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js';
 import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js';
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 import { CSS2DObject, CSS2DRenderer } from 'three/examples/jsm/renderers/CSS2DRenderer.js';
-import { foundationLoads, memberEnds, memberExtreme, memberStations, memberStress, type ForceKey, type LoadResult, type Model, type Stations } from '@udomstr/solver';
+import { foundationLoads, memberEnds, memberExtreme, memberStations, memberStress, type ForceKey, type LoadResult, type Model, type Stations, type Status } from '@udomstr/solver';
 import { slabLoadForCase } from '../lib/appliedLoads';
 import { fmt } from '../lib/format';
 import { UNIT_SYS, unitOf, type UnitSys } from '../lib/units';
-import { heat, hex, ratioColor } from '../lib/colormap';
+import { heat, hex } from '../lib/colormap';
 
-export type Display = 'none' | 'deformed' | 'stress' | 'design' | ForceKey;
+export type Display = 'none' | 'deformed' | 'beam-deflection' | 'stress' | 'design' | ForceKey;
 export type ReactionView = { component: number; mode: 'color' | 'bars' };
 export const REACTION_COMPONENTS = ['FX', 'FY', 'FZ', 'MX', 'MY', 'MZ'] as const;
 export type ViewPreset = '3d' | 'top' | 'front' | 'side';
@@ -25,7 +25,7 @@ export interface ViewportProps {
   units?: UnitSys;
   reactionView?: ReactionView;
   lateralCase?: string;
-  displacement?: 'X' | 'Y';
+  displacement?: 'X' | 'Y' | 'Z';
   resultModel?: Model;
   slabGrid?: boolean;
   appliedCase?: string;
@@ -42,6 +42,7 @@ export interface ViewportProps {
   opts?: ViewOpts;
   theme?: 'light' | 'dark';
   ratios?: Map<string, number>;
+  designStatuses?: Map<string, Status>;
   /** Member display colours (#rrggbb) when no result is shown */
   colors?: Map<string, string>;
   /** Pointer mode: pick members, or pick points to draw */
@@ -349,7 +350,7 @@ class Ctl {
         if (result.end[m.id] && result.local[m.id]) this.stations.set(m.id, memberStations(model, result, m.id, 15, true));
       }
     }
-    const sig = [model, result, props.display, props.scale, (props.selected ?? []).join('|'), props.focusZ, opts.extrude, opts.shrink, opts.slabs, opts.memberLabels, opts.slabLoadPaths, opts.forceValues, props.units, props.reactionView, props.lateralCase, props.displacement, props.resultModel, props.slabGrid, props.appliedCase, props.appliedMode, theme, props.ratios, props.colors, props.clipZ, (props.drawStart ?? []).join(','), (props.selectedNodes ?? []).join('|')];
+    const sig = [model, result, props.display, props.scale, (props.selected ?? []).join('|'), props.focusZ, opts.extrude, opts.shrink, opts.slabs, opts.memberLabels, opts.slabLoadPaths, opts.forceValues, props.units, props.reactionView, props.lateralCase, props.displacement, props.resultModel, props.slabGrid, props.appliedCase, props.appliedMode, theme, props.ratios, props.designStatuses, props.colors, props.clipZ, (props.drawStart ?? []).join(','), (props.selectedNodes ?? []).join('|')];
     if (this.lastSig && sig.every((v, i) => v === this.lastSig![i])) return;
     this.lastSig = sig;
     this.buildDynamic(opts);
@@ -470,7 +471,7 @@ class Ctl {
     const scale = this.props.scale ?? 1;
     const nodes = new Map(model.nodes.map((n) => [n.id, n]));
     const secs = new Map(model.sections.map((s) => [s.id, s]));
-    const key: ForceKey | null = display !== 'none' && display !== 'deformed' && display !== 'stress' && display !== 'design' && result ? display : null;
+    const key: ForceKey | null = display !== 'none' && display !== 'deformed' && display !== 'beam-deflection' && display !== 'stress' && display !== 'design' && result ? display : null;
     const memberVal = new Map<string, number>();
     let gmax = 0;
     if (key) {
@@ -500,7 +501,10 @@ class Ctl {
     const inFocus = (zi: number, zj: number) => focusZ == null || (Math.abs(zi - focusZ) < 1e-6 && Math.abs(zj - focusZ) < 1e-6) || (Math.abs(Math.max(zi, zj) - focusZ) < 1e-6 && Math.abs(zi - zj) > 1e-6);
     const colorOf = (id: string, kind: string | undefined): [number, number, number] => {
       if (display === 'deformed' && result) return P.dim;
-      if (display === 'design') { const r = this.props.ratios?.get(id); return r === undefined ? P.dim : ratioColor(r); }
+      if (display === 'design') {
+        const status = this.props.designStatuses?.get(id);
+        return status === 'ok' ? hex('#13856a') : status === 'warn' ? hex('#bd6b17') : status === 'fail' ? hex('#c73558') : P.dim;
+      }
       if ((key || display === 'stress') && gmax > 0) return heat((memberVal.get(id) ?? 0) / gmax);
       const c = this.props.colors?.get(id);
       if (c) return hex(c);
@@ -811,6 +815,38 @@ class Ctl {
       if (edge.length) this.dyn.add(this.lines(edge, ecol, 1.4, 0.9));
     }
 
+    if (result && display === 'beam-deflection') {
+      const beams = model.members.flatMap((member) => {
+        const st = this.stations.get(member.id);
+        if (!st || member.kind === 'column' || !this.visible(member)) return [];
+        const z0 = st.defl[0]?.[2] ?? 0, z1 = st.defl.at(-1)?.[2] ?? 0;
+        const values = st.defl.map((deflection, index) => deflection[2] - (z0 + (z1 - z0) * st.s[index] / st.L));
+        return [{ member, st, values }];
+      });
+      const max = beams.reduce((abs, item) => Math.max(abs, ...item.values.map(Math.abs)), 0);
+      const viewScale = max > 1e-12 ? this.size * 0.08 * scale / max : 0;
+      const pos: number[] = [], col: number[] = [];
+      const color = hex(this.theme === 'light' ? '#13818b' : '#5be2da');
+      const planZ = this.props.clipZ;
+      for (const { member, st, values } of beams) {
+        const xy = Math.hypot(st.R[0], st.R[1]);
+        const coord = (index: number) => {
+          const t = st.s[index], offset = viewScale * values[index];
+          const x = st.origin[0] + st.R[0] * t, y = st.origin[1] + st.R[1] * t, z = st.origin[2] + st.R[2] * t;
+          return planZ != null && xy > 1e-9
+            ? [x - st.R[1] / xy * offset, y + st.R[0] / xy * offset, planZ + 0.008]
+            : [x, y, z + offset];
+        };
+        for (let i = 1; i < values.length; i++) { pos.push(...coord(i - 1), ...coord(i)); col.push(...color, ...color); }
+        if (!values.length || (beams.length > 85 && !selected.has(member.id))) continue;
+        const index = values.reduce((best, value, i) => Math.abs(value) > Math.abs(values[best]) ? i : best, 0);
+        const [x, y, z] = coord(index);
+        this.dyn.add(this.tag(`Δz ${fmt(values[index] * 1000)} mm`, x, y, z, 'force-value-tag beam-deflection-tag'));
+      }
+      if (pos.length) this.dyn.add(this.lines(pos, col, 2.8));
+      this.props.onLegend?.({ min: 0, max: max * 1000, key: 'defl' });
+    }
+
     const { lateralCase, displacement, resultModel, slabGrid, clipZ } = this.props;
     const visibleLevel = (z: number) => clipZ == null || Math.abs(z - clipZ) < 1e-6;
     if (lateralCase) {
@@ -843,18 +879,18 @@ class Ctl {
       if (positions.length) this.dyn.add(this.lines(positions, colors, 2));
     }
     if (result && displacement && resultModel) {
-      const dof = displacement === 'X' ? 0 : 1;
+      const dof = { X: 0, Y: 1, Z: 2 }[displacement];
       const values = resultModel.nodes.flatMap((node, i) => visibleLevel(node.z) ? [{ node, value: result.disp[i * 6 + dof] }] : []);
       const max = values.reduce((v, row) => Math.max(v, Math.abs(row.value)), 0);
       const pos: number[] = [], col: number[] = [];
       for (const { node, value } of values) {
         const delta = max ? value / max * this.size * 0.08 * scale : 0;
-        const x = node.x + (dof === 0 ? delta : 0), y = node.y + (dof === 1 ? delta : 0);
-        pos.push(node.x, node.y, node.z, x, y, node.z);
+        const x = node.x + (dof === 0 ? delta : 0), y = node.y + (dof === 1 ? delta : 0), z = node.z + (dof === 2 ? delta : 0);
+        pos.push(node.x, node.y, node.z, x, y, z);
         const color = hex(value < 0 ? P.neg : P.pos);
         col.push(...color, ...color);
         if (values.length <= 60 || this.props.selectedNodes?.includes(node.id))
-          this.dyn.add(this.tag(`U${displacement} ${fmt(value * 1000)} mm`, x, y, node.z, 'force-value-tag displacement-tag'));
+          this.dyn.add(this.tag(`U${displacement} ${fmt(value * 1000)} mm`, x, y, clipZ ?? z, 'force-value-tag displacement-tag'));
       }
       if (max) this.dyn.add(this.lines(pos, col, 2));
     }
@@ -976,6 +1012,18 @@ class Ctl {
           label.element.style.background = `color-mix(in srgb, ${color} ${Math.round(ratio * 64 + 12)}%, var(--panel-solid))`;
         }
         this.dyn.add(label);
+      }
+    }
+
+    if (display === 'design' && this.props.ratios) {
+      const members = model.members.filter((member) => this.visible(member) && this.props.ratios!.has(member.id));
+      for (const member of members) {
+        if (members.length > 90 && !selected.has(member.id)) continue;
+        const a = nodes.get(member.i)!, b = nodes.get(member.j)!;
+        const ratio = this.props.ratios.get(member.id)!;
+        const status = this.props.designStatuses?.get(member.id) ?? 'warn';
+        this.dyn.add(this.tag(`D/C ${fmt(ratio, 2)}`, (a.x + b.x) / 2, (a.y + b.y) / 2, this.props.clipZ ?? (a.z + b.z) / 2,
+          `force-value-tag design-value-tag design-value-tag--${status}`));
       }
     }
 

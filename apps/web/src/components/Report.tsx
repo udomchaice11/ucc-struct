@@ -2,12 +2,13 @@ import { Fragment } from 'react';
 import { Printer, X } from 'lucide-react';
 import {
   flexureAs, memberLength, phiMn,
-  type AnalysisResult, type BeamDesign, type BuildingParams, type ColumnDesign, type DesignSummary, type FootingDesign, type Model, type Op, type Status,
+  type AnalysisResult, type BeamDesign, type BuildingParams, type ColumnDesign, type DesignSummary, type FootingDesign, type LoadResult, type Model, type Op, type Status,
 } from '@udomstr/solver';
 import { fmt, ratioText } from '../lib/format';
 import { APP_NAME, APP_VERSION, Logo } from './Brand';
 import { BeamElevation, BeamSection, ColumnSection, FootingPlan, PMChart } from './RebarViews';
 import { storyDrift } from '../lib/results';
+import ReportPlan from './ReportPlan';
 import { opText } from './opText';
 
 const SLAB_TH: Record<string, string> = { 'two-way': 'สองทาง', 'one-way-x': 'ทางเดียว (พาด X)', 'one-way-y': 'ทางเดียว (พาด Y)', plank: 'แผ่นพื้นสำเร็จ + topping', cantilever: 'พื้นยื่น', 'post-tensioned': 'โพสเทนชัน · ยังไม่ได้ออกแบบ' };
@@ -86,8 +87,8 @@ Mu = qu B (B/2 − c/2)² / 2 = ${fmt(f.Mu, 1)} kN·m  →  ${f.bars}`}</div>
   );
 }
 
-export default function Report({ model, params, a, ds, ops, warnings, engineer, onClose }: {
-  model: Model; params: BuildingParams; a: AnalysisResult; ds: DesignSummary; ops: Op[]; warnings: string[]; engineer: string; onClose: () => void;
+export default function Report({ model, params, a, ds, ops, warnings, engineer, result, level, selected, onClose }: {
+  model: Model; params: BuildingParams; a: AnalysisResult; ds: DesignSummary; ops: Op[]; warnings: string[]; engineer: string; result: LoadResult | null; level: number; selected: string[]; onClose: () => void;
 }) {
   const mat = model.materials[0];
   const fc = mat.fc ?? 24, fy = mat.fy ?? 390, fys = mat.fys ?? 235;
@@ -96,6 +97,16 @@ export default function Report({ model, params, a, ds, ops, warnings, engineer, 
   const critBeam = [...ds.beams].sort((x, y) => y.ratio - x.ratio)[0];
   const critCol = [...ds.columns].sort((x, y) => y.ratio - x.ratio)[0];
   const critFoot = [...ds.footings].sort((x, y) => y.Pu - x.Pu)[0];
+  const beamExample = ds.beams.find((beam) => selected.includes(beam.id)) ?? critBeam;
+  const sampleBeamIsSelected = !!beamExample && selected.includes(beamExample.id);
+  const statusOf = (items: { status: Status }[]): Status | undefined => !items.length ? undefined
+    : items.some((item) => item.status === 'fail') ? 'fail' : items.some((item) => item.status === 'warn') ? 'warn' : 'ok';
+  const drawingLevel = model.nodes.some((node) => Math.abs(node.z - level) < 1e-6) ? level
+    : model.meta?.stories?.at(-1)?.z ?? model.nodes.reduce((max, node) => Math.max(max, node.z), -Infinity);
+  const supportIds = new Set(Object.keys(result?.reactions ?? {}));
+  const supportLevels = model.nodes.filter((node) => supportIds.has(node.id)).map((node) => node.z);
+  const supportLevel = supportLevels.length ? Math.min(...supportLevels) : undefined;
+  const drawingTitle = model.meta?.stories?.find((story) => story.z === drawingLevel)?.name ?? `z = ${fmt(drawingLevel)} m`;
   const count = (s: Status) => [...ds.beams, ...ds.columns, ...ds.slabs, ...ds.footings].filter((x) => x.status === s).length;
   const levels = new Map<number, { ex: number; ey: number; wx: number; wy: number }>();
   const zOf = new Map(model.nodes.map((n) => [n.id, n.z]));
@@ -135,7 +146,7 @@ export default function Report({ model, params, a, ds, ops, warnings, engineer, 
             <tr><th style={{ width: '32%' }}>วิศวกรผู้คำนวณ</th><td>{engineer}</td></tr>
             <tr><th>วันที่</th><td>{date}</td></tr>
             <tr><th>ระบบโครงสร้าง</th><td>โครงข้อแข็ง คสล. {params.storyHeights.length} ชั้น {params.diaphragm ? '· พื้นเป็น rigid diaphragm' : ''}</td></tr>
-            <tr><th>วิธีวิเคราะห์</th><td>Direct stiffness 3 มิติ (Euler–Bernoulli 12 DOF) · Skyline LDLᵀ · {a.stats.equations} สมการ</td></tr>
+            <tr><th>วิธีวิเคราะห์</th><td>Direct stiffness {model.analysis?.dim === 'XY' ? 'พื้น 2D (XY)' : 'โครง 3D'} · Skyline LDLᵀ · {a.stats.equations} สมการ</td></tr>
             <tr><th>วิธีออกแบบ</th><td>วิธีกำลัง ตาม ACI 318 ซึ่งเป็นพื้นฐานเดียวกับมาตรฐาน วสท. วิธีกำลัง</td></tr>
             <tr><th>หน่วย</th><td>kN, m, kN·m · หน้าตัดและเหล็กเสริม mm</td></tr>
           </tbody>
@@ -145,11 +156,11 @@ export default function Report({ model, params, a, ds, ops, warnings, engineer, 
           <thead><tr><th>ชิ้นส่วน</th><th className="r">จำนวน</th><th className="r">อัตราส่วนสูงสุด</th><th>สถานะ</th></tr></thead>
           <tbody>
             {[
-              ['คาน', ds.beams.length, critBeam?.ratio, critBeam?.status],
-              ['เสา', ds.columns.length, critCol?.ratio, critCol?.status],
-              ['พื้น', ds.slabs.length, undefined, ds.slabs.some((s) => s.status === 'fail') ? 'fail' : ds.slabs.some((s) => s.status === 'warn') ? 'warn' : 'ok'],
-              ['ฐานราก', ds.footings.length, undefined, ds.footings.some((s) => s.status === 'fail') ? 'fail' : ds.footings.some((s) => s.status === 'warn') ? 'warn' : 'ok'],
-            ].map(([k, n, r, s]) => <tr key={k as string}><td>{k}</td><td className="r">{n as number}</td><td className="r">{r === undefined ? '–' : fmt(r as number, 3)}</td><td className={ST[(s as Status) ?? 'ok'][1]}>{ST[(s as Status) ?? 'ok'][0]}</td></tr>)}
+              ['คาน', ds.beams.length, critBeam?.ratio, statusOf(ds.beams)],
+              ['เสา', ds.columns.length, critCol?.ratio, statusOf(ds.columns)],
+              ['พื้น', ds.slabs.length, undefined, statusOf(ds.slabs)],
+              ['ฐานราก', ds.footings.length, undefined, statusOf(ds.footings)],
+            ].map(([k, n, r, s]) => <tr key={k as string}><td>{k}</td><td className="r">{n as number}</td><td className="r">{r === undefined ? '–' : fmt(r as number, 3)}</td><td className={s ? ST[s as Status][1] : undefined}>{s ? ST[s as Status][0] : 'ไม่มีผลตรวจ'}</td></tr>)}
           </tbody>
         </table>
         <p>ผ่าน {count('ok')} · ตรวจเพิ่ม {count('warn')} · ไม่ผ่าน {count('fail')} รายการ</p>
@@ -172,6 +183,30 @@ export default function Report({ model, params, a, ds, ops, warnings, engineer, 
           <tr><th>จำนวน</th><td>{model.nodes.length} node · {model.members.length} ชิ้นส่วน · {model.meta?.slabs?.length ?? 0} แผงพื้น</td></tr>
         </tbody></table>
       </section>
+
+      {result && Number.isFinite(drawingLevel) && <>
+        <section className="page">
+          <h2>แปลนโครงสร้างและน้ำหนักบรรทุก</h2>
+          <p>ชั้น {drawingTitle} · {result.id} · {result.name}</p>
+          <ReportPlan model={model} result={result} level={drawingLevel} kind="frame" />
+          <ReportPlan model={model} result={result} level={drawingLevel} kind="load" comboFactors={result === a.combos[result.id] ? model.combos.find((combo) => combo.id === result.id)?.factors : undefined} />
+        </section>
+        <section className="page">
+          <h2>ไดอะแกรมแรงภายในบนแปลน</h2>
+          <p>ชั้น {drawingTitle} · {result.id} · {result.name}</p>
+          <ReportPlan model={model} result={result} level={drawingLevel} kind="M3" />
+          <ReportPlan model={model} result={result} level={drawingLevel} kind="V2" />
+        </section>
+        <section className="page">
+          <h2>การแอ่นตัวและแรงปฏิกิริยา</h2>
+          <p>ชั้น {drawingTitle} · {result.id} · {result.name}</p>
+          <ReportPlan model={model} result={result} level={drawingLevel} kind="UZ" />
+          {supportLevel !== undefined && <>
+            <h3>จุดรองรับที่ระดับ {fmt(supportLevel)} m</h3>
+            <ReportPlan model={model} result={result} level={supportLevel} kind="reaction" />
+          </>}
+        </section>
+      </>}
 
       <section className="page">
         <h2>3. น้ำหนักบรรทุก</h2>
@@ -220,17 +255,18 @@ export default function Report({ model, params, a, ds, ops, warnings, engineer, 
         ))}
       </section>
 
-      {critBeam && (
+      {beamExample && (
         <section className="page">
           <h2>5. ออกแบบคาน</h2>
-          <h3>ตัวอย่างการคำนวณ: คานวิกฤต {critBeam.id} (อัตราส่วน {fmt(critBeam.ratio, 3)})</h3>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 2fr', gap: 8, alignItems: 'center' }}>
-            <BeamSection d={critBeam} at="support" size={150} />
-            <BeamSection d={critBeam} at="mid" size={150} />
-            <BeamElevation d={critBeam} />
+          <h3>{sampleBeamIsSelected ? 'คานที่เลือก' : 'คานอัตราส่วนสูงสุด'} {beamExample.id} (อัตราส่วน {fmt(beamExample.ratio, 3)})</h3>
+          <div className="report-beam-sections">
+            <figure><figcaption>ปลาย i</figcaption><BeamSection d={beamExample} at="i" size={150} /></figure>
+            <figure><figcaption>กลางช่วง</figcaption><BeamSection d={beamExample} at="mid" size={150} /></figure>
+            <figure><figcaption>ปลาย j</figcaption><BeamSection d={beamExample} at="j" size={150} /></figure>
           </div>
-          <BeamCalc d={critBeam} fc={fc} fy={fy} fys={fys} />
-          {critBeam.notes.map((n) => <p key={n} className="warn">{n}</p>)}
+          <BeamElevation d={beamExample} />
+          <BeamCalc d={beamExample} fc={fc} fy={fy} fys={fys} />
+          {beamExample.notes.map((n) => <p key={n} className="warn">{n}</p>)}
           <h3>ตารางคานทั้งหมด</h3>
           <table>
             <thead><tr><th>คาน</th><th className="r">b×h</th><th className="r">Mu⁻ i/j</th><th className="r">Mu⁺</th><th>บน i</th><th>ล่าง</th><th>บน j</th><th>ปลอก</th><th className="r">Vu/φVn</th><th className="r">อัตราส่วน</th></tr></thead>
