@@ -5,7 +5,7 @@ import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js';
 import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js';
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 import { CSS2DObject, CSS2DRenderer } from 'three/examples/jsm/renderers/CSS2DRenderer.js';
-import { memberEnds, memberExtreme, memberStations, memberStress, type ForceKey, type LoadResult, type Model, type Stations } from '@udomstr/solver';
+import { foundationLoads, memberEnds, memberExtreme, memberStations, memberStress, type ForceKey, type LoadResult, type Model, type Stations } from '@udomstr/solver';
 import { slabLoadForCase } from '../lib/appliedLoads';
 import { fmt } from '../lib/format';
 import { UNIT_SYS, unitOf, type UnitSys } from '../lib/units';
@@ -917,6 +917,37 @@ class Ctl {
         this.dyn.add(this.tag(`${appliedCase} · ${description}`, x, y, clipZ ?? z, 'applied-load-tag'));
       }
       if (positions.length) this.dyn.add(this.lines(positions, colors, 4));
+    }
+
+    if (model.meta?.foundations?.length) {
+      const pos: number[] = [], colors: number[] = [];
+      const color = hex(this.theme === 'light' ? '#276455' : '#76dfbc');
+      const segment = (a: number[], b: number[]) => { pos.push(...a, ...b); colors.push(...color, ...color); };
+      for (const cap of model.meta.foundations) {
+        const node = nodes.get(cap.node);
+        if (!node || !visibleLevel(node.z)) continue;
+        const layout = foundationLoads(cap, [0, 0, 0, 0, 0, 0]);
+        const corners = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
+        for (let i = 0; i < 4; i++) {
+          const at = (index: number, z: number) => [node.x + corners[index][0] * layout.width / 2, node.y + corners[index][1] * layout.depth / 2, z];
+          const z2 = node.z - cap.thickness;
+          const next = (i + 1) % 4;
+          segment(at(i, node.z), at(next, node.z));
+          if (clipZ == null) { segment(at(i, z2), at(next, z2)); segment(at(i, node.z), at(i, z2)); }
+        }
+        const pileLoads = resultModel?.analysis?.dim !== 'XY' && result?.reactions[node.id] ? foundationLoads(cap, result.reactions[node.id]) : null;
+        layout.piles.forEach((pile, i) => {
+          const x = node.x + pile.x, y = node.y + pile.y;
+          const z = clipZ ?? node.z - cap.thickness;
+          const d = cap.diameter / 2;
+          segment([x - d, y, z], [x + d, y, z]);
+          segment([x, y - d, z], [x, y + d, z]);
+          if (clipZ == null) segment([x, y, z], [x, y, z - cap.pileLength]);
+          if (pileLoads && this.props.view === 'top') this.dyn.add(this.tag(
+            `P${i + 1} ${fmt(pileLoads.piles[i].force / 9.80665)} tf`, x, y, z, 'force-value-tag'));
+        });
+      }
+      if (pos.length) this.dyn.add(this.lines(pos, colors, 2));
     }
 
     const reactionView = this.props.reactionView;

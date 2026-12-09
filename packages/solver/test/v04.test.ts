@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  analyze, designSlab, validPtProfile, applyOps, defaultBuilding, generateBuilding, findBay, thaiSeismic, dpt1311Pressure, ministerialWind,
+  analyze, foundationLoads, designSlab, validPtProfile, applyOps, defaultBuilding, generateBuilding, findBay, thaiSeismic, dpt1311Pressure, ministerialWind,
   designPileCap, defaultPileCap, designMat, defaultMat, equilibriumChecks, memberHandCheck, tributaryChecks, appliedTotals, rcmOrder,
 } from '../src';
 
@@ -249,5 +249,30 @@ describe('PT tendon force transfer to the frame', () => {
     expect(result).toBeDefined();
     const columns = model.members.filter((member) => member.kind === 'column');
     expect(columns.some((column) => [...result.end[column.id]].some((value) => Math.abs(value) > 0.01))).toBe(true);
+  });
+});
+
+describe('Foundation loads from a frame support', () => {
+  const cap = { node: 'A1-Base', count: 4, diameter: 0.3, spacing: 1, thickness: 0.6, pileLength: 10 };
+  it('balances vertical force and signed biaxial moments at the pile heads', () => {
+    const result = foundationLoads(cap, [10, 20, 1000, 40, -30, 5], 1);
+    const sum = (f: (pile: typeof result.piles[number]) => number) => result.piles.reduce((total, pile) => total + f(pile), 0);
+    expect(sum((p) => p.force)).toBeCloseTo(1000 + result.weight);
+    expect(sum((p) => p.y * p.force)).toBeCloseTo(28);
+    expect(sum((p) => -p.x * p.force)).toBeCloseTo(-24);
+    expect(result.residualMz).toBe(5);
+  });
+  it('reports the bending component a line of piles cannot balance', () => {
+    const result = foundationLoads({ ...cap, count: 2 }, [0, 0, 200, 40, 20, 0]);
+    expect(result.residualMx).toBe(40);
+    expect(result.piles.map((pile) => pile.force)).toEqual([120, 80]);
+  });
+  it('persists an assignment on an existing vertical support without changing its restraints', () => {
+    const model = small();
+    const node = model.supports[0].node;
+    const applied = applyOps(model, [{ op: 'foundation', node, value: { ...cap, node } }]);
+    expect(applied.model.meta?.foundations?.[0].node).toBe(node);
+    expect(applied.model.supports).toEqual(model.supports);
+    expect(applied.warnings).toEqual([]);
   });
 });

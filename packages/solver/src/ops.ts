@@ -4,12 +4,13 @@ import { applyPtFrameLoads } from './ptLoads';
 import { validPtProfile } from './ptProfile';
 import { applyMassSource } from './massSource';
 import { panelEdgeLoads } from './slabs';
-import type { Combo, Fix6, Group, LoadCase, MemberDef, MemberLoad, Model, NodeDef, PtSlabLayout, SlabPanel } from './types';
+import type { Combo, Fix6, FoundationAssignment, Group, LoadCase, MemberDef, MemberLoad, Model, NodeDef, PtSlabLayout, SlabPanel } from './types';
 
 export type ReleaseDof = 'T' | 'M2' | 'M3';
 
 /** Model edits applied on top of a generated model (stored with the project). */
 export type Op =
+  | { op: 'foundation'; node: string; value: FoundationAssignment | null }
   | { op: 'massSource'; factors: Record<string, number> | null }
   | { op: 'ptLayout'; slab: string; layout: PtSlabLayout }
   | { op: 'memberName'; member: string; name: string }
@@ -236,6 +237,20 @@ export function applyOps(base: Model, ops: Op[]): { model: Model; warnings: stri
   const has = (id: string) => m.members.some((x) => x.id === id);
   for (const o of ops) {
     switch (o.op) {
+      case 'foundation': {
+        const value = o.value;
+        if (value && (!m.supports.some((support) => support.node === o.node && support.fix[2]) || value.node !== o.node
+          || !Number.isInteger(value.count) || value.count < 1 || value.count > 9
+          || [value.diameter, value.spacing, value.thickness, value.pileLength].some((number) => !Number.isFinite(number) || number <= 0)
+          || (value.count > 1 && value.spacing < value.diameter))) {
+          warnings.push(`ฐาน ${o.node}: ตรวจจุดรองรับ จำนวน ขนาด และระยะเข็ม`);
+          break;
+        }
+        const foundations = (m.meta?.foundations ?? []).filter((cap) => cap.node !== o.node);
+        if (value) foundations.push({ ...value });
+        m.meta = { ...m.meta, foundations };
+        break;
+      }
       case 'massSource': break;
       case 'ptLayout': {
         const slab = m.meta?.slabs?.find((panel) => panel.id === o.slab && panel.type === 'post-tensioned');

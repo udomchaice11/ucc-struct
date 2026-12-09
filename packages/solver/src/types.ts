@@ -193,7 +193,17 @@ export interface SlabPanel {
   continuous: [boolean, boolean, boolean, boolean];
 }
 
+export interface FoundationAssignment {
+  node: string;
+  count: number;
+  diameter: number;
+  spacing: number;
+  thickness: number;
+  pileLength: number;
+}
+
 export interface ModelMeta {
+  foundations?: FoundationAssignment[];
   ptErrors?: string[];
   mode?: 'building' | 'general' | 'bridge';
   gridX?: { label: string; x: number }[];

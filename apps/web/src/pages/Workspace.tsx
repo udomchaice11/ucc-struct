@@ -16,6 +16,7 @@ import LateralResults, { type LateralCaseId } from '../components/LateralResults
 import LoadDefinitions from '../components/LoadDefinitions';
 import MassSourceForm from '../components/MassSourceForm';
 import PtLayoutForm from '../components/PtLayoutForm';
+import ModelFoundations from '../components/ModelFoundations';
 import MemberLoads, { type AppliedLoadMode } from '../components/MemberLoads';
 import MenuBar, { type Menu } from '../components/MenuBar';
 import OpDialog, { type DialogKind } from '../components/OpDialog';
@@ -38,7 +39,7 @@ import { FORCE_LABEL, fmt } from '../lib/format';
 import type { Theme } from '../lib/theme';
 import { UNIT_SYS, unitOf, type UnitSys } from '../lib/units';
 
-type Form = 'modelCheck' | 'massSource' | 'ptLayout' | 'memberLoads' | 'lateral' | 'roof' | 'loadDefinitions' | 'memberName' | 'reactions' | 'model' | 'grid' | 'materials' | 'sections' | 'loads' | 'groups' | 'analysis' | 'design' | 'bench' | 'modules' | 'shortcuts' | 'about' | 'plans' | 'checks' | 'ai' | 'slabs' | 'start';
+type Form = 'foundations' | 'modelCheck' | 'massSource' | 'ptLayout' | 'memberLoads' | 'lateral' | 'roof' | 'loadDefinitions' | 'memberName' | 'reactions' | 'model' | 'grid' | 'materials' | 'sections' | 'loads' | 'groups' | 'analysis' | 'design' | 'bench' | 'modules' | 'shortcuts' | 'about' | 'plans' | 'checks' | 'ai' | 'slabs' | 'start';
 type ColorMode = 'type' | 'section' | 'group' | 'custom';
 type SlabDraw = { type: 'two-way' | 'one-way-x' | 'one-way-y' | 'post-tensioned'; t: number; sdl: number; ll: number };
 const START_SEEN = 'ucc.start.seen';
@@ -526,6 +527,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
       { label: 'Load Cases / Load Combinations…', run: () => openForm('loadDefinitions') },
       { label: 'กลุ่มชิ้นส่วน (Groups)…', run: () => openForm('groups') },
       { label: 'หลังคาจั่ว…', run: () => openForm('roof'), disabled: !!imported },
+      { label: 'ฐานรากและกลุ่มเสาเข็ม…', run: () => openForm('foundations') },
       { label: 'Mass Source · มวลแผ่นดินไหว…', run: () => openForm('massSource') },
       { label: 'ระบบพื้นและพื้นรายช่อง (Slabs)…', run: () => openForm('slabs') },
       { label: 'โมเดลและประวัติการแก้ไข…', run: () => openForm('model') },
@@ -833,6 +835,10 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
       {forms.includes('memberLoads') && <FloatWin title="โหลดรายคานและพื้น" onClose={() => closeForm('memberLoads')} x={70} y={108} width={460}>
         <MemberLoads model={full} level={pz} target={loadTarget} mode={appliedMode} caseId={appliedCaseId} show={showAppliedLoads}
           onTarget={setLoadTarget} onMode={(kind) => showMemberLoads(kind)} onCase={setAppliedCase} onShow={setShowAppliedLoads} onApply={addOp} />
+      </FloatWin>}
+      {forms.includes('foundations') && <FloatWin title="ฐานรากและกลุ่มเสาเข็ม" onClose={() => closeForm('foundations')} x={60} y={109} width={530}>
+        <ModelFoundations model={full} preferredNode={selNodes[0]} result={runDim === '3D' ? result : null}
+          onApply={(node, value) => addOp({ op: 'foundation', node, value })} />
       </FloatWin>}
       {forms.includes('modelCheck') && <FloatWin title="Check Model" onClose={() => closeForm('modelCheck')} x={100} y={108} width={480}>
         {checkModel(model).length ? <ul>{checkModel(model).map((error, index) => <li key={index}>{error}</li>)}</ul>
