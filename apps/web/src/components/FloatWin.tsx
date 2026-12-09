@@ -1,0 +1,21 @@
+import { useRef, useState, type ReactNode } from 'react';
+import { X } from 'lucide-react';
+
+/** A movable tool window (SAP2000-style form) that stays open while you work in the model. */
+export default function FloatWin({ title, onClose, children, width = 420, x = 80, y = 120, footer }: { title: string; onClose: () => void; children: ReactNode; width?: number; x?: number; y?: number; footer?: ReactNode }) {
+  const [pos, setPos] = useState({ x, y });
+  const drag = useRef<{ dx: number; dy: number } | null>(null);
+  return (
+    <section className="floatwin fadein" role="dialog" aria-label={title} style={{ left: pos.x, top: pos.y, width }}>
+      <header className="floatwin-title"
+        onPointerDown={(e) => { drag.current = { dx: e.clientX - pos.x, dy: e.clientY - pos.y }; (e.target as HTMLElement).setPointerCapture(e.pointerId); }}
+        onPointerMove={(e) => { if (drag.current) setPos({ x: Math.max(0, Math.min(window.innerWidth - 120, e.clientX - drag.current.dx)), y: Math.max(0, Math.min(window.innerHeight - 40, e.clientY - drag.current.dy)) }); }}
+        onPointerUp={() => { drag.current = null; }}>
+        <span>{title}</span>
+        <button className="icon-btn" style={{ width: 28, height: 28 }} onPointerDown={(e) => e.stopPropagation()} onClick={onClose} aria-label={`ปิด ${title}`}><X size={15} /></button>
+      </header>
+      <div className="floatwin-body">{children}</div>
+      {footer && <footer className="floatwin-foot">{footer}</footer>}
+    </section>
+  );
+}

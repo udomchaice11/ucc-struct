@@ -1,0 +1,26 @@
+{
+  // UCC STRUCT Worker: /api/* plus the web app from static assets.
+  // Cloudflare › Workers & Pages › Create › Import a repository: leave the build command empty and keep the deploy command "npx wrangler deploy".
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "ucc-struct",
+  "main": "src/index.ts",
+  "compatibility_date": "2025-09-01",
+  // wrangler deploy builds the web app first
+  "build": { "command": "npm run build --prefix ../.." },
+  "assets": {
+    "directory": "../web/dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+  // No id: Wrangler creates the D1 database on the first deploy, and the Worker creates its tables on the first request.
+  // Projects are stored in D1. To use R2 instead (models over ~2 MB compressed), add:
+  //   "r2_buckets": [{ "binding": "MODELS", "bucket_name": "ucc-struct-models" }]
+  "d1_databases": [{ "binding": "DB", "database_name": "ucc-struct", "migrations_dir": "migrations" }],
+  // Optional settings (Worker › Settings › Variables and Secrets):
+  //   ADMIN_PASSWORD (secret)  first admin password; without it the first visitor sets up the admin on the web page
+  //   GEMINI_API_KEY (secret)  Google Gemini key for the AI assistant
+  //   GEMINI_MODEL   (text)    default gemini-flash-latest
+  "vars": { "ADMIN_USERNAME": "admin" },
+  "observability": { "enabled": true }
+}

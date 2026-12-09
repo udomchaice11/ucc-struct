@@ -1,0 +1,775 @@
+import { useEffect, useRef } from 'react';
+import * as THREE from 'three';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js';
+import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js';
+import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
+import { CSS2DObject, CSS2DRenderer } from 'three/examples/jsm/renderers/CSS2DRenderer.js';
+import { memberEnds, memberExtreme, memberStations, memberStress, type ForceKey, type LoadResult, type Model, type Stations } from '@udomstr/solver';
+import { heat, hex, ratioColor } from '../lib/colormap';
+
+export type Display = 'none' | 'deformed' | 'stress' | 'design' | ForceKey;
+export type ViewPreset = '3d' | 'top' | 'front' | 'side';
+export interface Legend { min: number; max: number; key: ForceKey | 'stress' | 'design' | 'defl' }
+export interface ViewOpts { extrude: boolean; shrink: boolean; grid: boolean; stories: boolean; axes: boolean; slabs: boolean }
+export const defaultViewOpts: ViewOpts = { extrude: false, shrink: false, grid: true, stories: true, axes: true, slabs: true };
+
+export interface ViewportProps {
+  model: Model;
+  result: LoadResult | null;
+  display: Display;
+  scale?: number;
+  selected?: string[];
+  onSelect?: (id: string | null, additive: boolean) => void;
+  view?: ViewPreset;
+  viewNonce?: number;
+  focusZ?: number | null;
+  onLegend?: (l: Legend | null) => void;
+  hero?: boolean;
+  opts?: ViewOpts;
+  theme?: 'light' | 'dark';
+  ratios?: Map<string, number>;
+  /** Member display colours (#rrggbb) when no result is shown */
+  colors?: Map<string, string>;
+  /** Pointer mode: pick members, or pick points to draw */
+  mode?: 'select' | 'draw';
+  onPoint?: (p: [number, number, number]) => void;
+  /** First point of a member being drawn */
+  drawStart?: [number, number, number] | null;
+  onHover?: (p: [number, number, number] | null) => void;
+  /** Plan window: show only members at this level (beams on it, columns ending on it) */
+  clipZ?: number | null;
+  onActivate?: () => void;
+  /** Joint picking: a click within a few pixels of a node selects the node */
+  selectedNodes?: string[];
+  onSelectNode?: (id: string, additive: boolean) => void;
+}
+
+interface Pal { bg: number; grid1: number; grid2: number; col: [number, number, number]; beam: [number, number, number]; dim: [number, number, number]; node: number; sel: string; pos: string; neg: string; solidCol: number; solidBeam: number; slab: number; edge: number }
+const PAL: Record<'light' | 'dark', Pal> = {
+  light: { bg: 0xf3f6fa, grid1: 0xc9d3df, grid2: 0xe2e8ef, col: hex('#1f3350'), beam: hex('#4f6d95'), dim: hex('#b9c4d2'), node: 0x1f3350, sel: '#0b5fff', pos: '#e8613c', neg: '#2f7fe0', solidCol: 0x9fb2ca, solidBeam: 0xbac8da, slab: 0xd8e2ee, edge: 0x5b708c },
+  dark: { bg: 0x06080b, grid1: 0x1b2636, grid2: 0x0f1621, col: hex('#a9bcd4'), beam: hex('#5d7798'), dim: hex('#2b3747'), node: 0xc8d6e5, sel: '#38e1ff', pos: '#ff8a4c', neg: '#4cc9ff', solidCol: 0x5d7598, solidBeam: 0x3f5675, slab: 0x22324a, edge: 0x9fb4cc },
+};
+
+function textSprite(text: string, color: string) {
+  const c = document.createElement('canvas');
+  c.width = 64; c.height = 64;
+  const g = c.getContext('2d')!;
+  g.font = '600 40px "Space Grotesk", sans-serif';
+  g.fillStyle = color; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillText(text, 32, 34);
+  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), depthTest: false }));
+  s.scale.set(0.55, 0.55, 1);
+  return s;
+}
+
+class Ctl {
+  renderer: THREE.WebGLRenderer;
+  labels: CSS2DRenderer;
+  scene = new THREE.Scene();
+  camera = new THREE.PerspectiveCamera(34, 1, 0.05, 5000);
+  controls: OrbitControls;
+  dyn = new THREE.Group();
+  stat = new THREE.Group();
+  mats: LineMaterial[] = [];
+  gizmo = new THREE.Scene();
+  gizmoCam = new THREE.OrthographicCamera(-1.7, 1.7, 1.7, -1.7, 0.1, 10);
+  center = new THREE.Vector3();
+  size = 10;
+  raf = 0;
+  w = 1; h = 1;
+  props!: ViewportProps;
+  stations = new Map<string, Stations>();
+  stationKey: unknown = null;
+  modelKey: unknown = null;
+  staticSig: unknown[] | null = null;
+  lastSig: unknown[] | null = null;
+  down: { x: number; y: number } | null = null;
+  ro: ResizeObserver;
+  theme: 'light' | 'dark' = 'light';
+  userMoved = false;
+  lastAspect = 0;
+
+  constructor(public host: HTMLDivElement, hero: boolean) {
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: 'high-performance' });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.autoClear = false;
+    host.appendChild(this.renderer.domElement);
+    this.renderer.domElement.style.display = 'block';
+    this.labels = new CSS2DRenderer();
+    Object.assign(this.labels.domElement.style, { position: 'absolute', inset: '0', pointerEvents: 'none' });
+    host.appendChild(this.labels.domElement);
+    this.camera.up.set(0, 0, 1);
+    this.controls = new OrbitControls(this.camera, this.renderer.domElement);
+    this.controls.enableDamping = true;
+    this.controls.addEventListener('start', () => { this.userMoved = true; });
+    this.controls.dampingFactor = 0.08;
+    if (hero) {
+      this.controls.autoRotate = true;
+      this.controls.autoRotateSpeed = 0.6;
+      this.controls.enableZoom = false;
+      this.controls.enablePan = false;
+    }
+    this.scene.add(new THREE.AmbientLight(0xffffff, 0.75));
+    const sun = new THREE.DirectionalLight(0xffffff, 0.9);
+    sun.position.set(0.6, -1, 1.4);
+    this.scene.add(sun);
+    this.scene.add(this.stat, this.dyn);
+    this.ro = new ResizeObserver(() => this.resize());
+    this.ro.observe(host);
+    this.resize();
+    const el = this.renderer.domElement;
+    el.addEventListener('pointerdown', this.onDown);
+    el.addEventListener('pointerup', this.onUp);
+    el.addEventListener('pointermove', this.onMove);
+    el.addEventListener('pointerleave', () => this.props?.onHover?.(null));
+    const loop = () => {
+      this.raf = requestAnimationFrame(loop);
+      this.controls.update();
+      this.draw();
+    };
+    loop();
+  }
+
+  buildGizmo() {
+    this.gizmo.clear();
+    const axes: [THREE.Vector3, number, string][] = [
+      [new THREE.Vector3(1, 0, 0), 0xe0435a, 'X'],
+      [new THREE.Vector3(0, 1, 0), 0x12935a, 'Y'],
+      [new THREE.Vector3(0, 0, 1), 0x0b5fff, 'Z'],
+    ];
+    for (const [d, c, t] of axes) {
+      this.gizmo.add(new THREE.ArrowHelper(d, new THREE.Vector3(), 1, c, 0.28, 0.16));
+      const s = textSprite(t, '#' + c.toString(16).padStart(6, '0'));
+      s.position.copy(d.clone().multiplyScalar(1.38));
+      this.gizmo.add(s);
+    }
+    this.gizmoCam.up.set(0, 0, 1);
+  }
+
+  onDown = (e: PointerEvent) => { this.down = { x: e.clientX, y: e.clientY }; };
+
+  /** In a plan window only the members on that level are drawn and pickable. */
+  visible(m: Model['members'][number]): boolean {
+    const z = this.props?.clipZ;
+    if (z == null) return true;
+    const P = this.props.model.nodes;
+    const a = P.find((n) => n.id === m.i)!, b = P.find((n) => n.id === m.j)!;
+    if (m.kind === 'column') return Math.abs(Math.max(a.z, b.z) - z) < 1e-6;
+    return Math.abs(a.z - z) < 1e-6 && Math.abs(b.z - z) < 1e-6;
+  }
+
+  /** Snap point under the pointer: nearest node on screen, else the plane of the shown level snapped to grid lines or 5 cm. */
+  pointAt(clientX: number, clientY: number): [number, number, number] | null {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    const px = clientX - rect.left, py = clientY - rect.top;
+    const m = this.props.model;
+    const v = new THREE.Vector3();
+    let best: [number, number, number] | null = null, bd = 16;
+    const zc = this.props.clipZ;
+    for (const n of m.nodes) {
+      if (zc != null && Math.abs(n.z - zc) > 1e-6) continue;
+      v.set(n.x, n.y, n.z).project(this.camera);
+      if (v.z > 1) continue;
+      const d = Math.hypot((v.x + 1) * 0.5 * rect.width - px, (1 - v.y) * 0.5 * rect.height - py);
+      if (d < bd) { bd = d; best = [n.x, n.y, n.z]; }
+    }
+    if (best) return best;
+    const z = zc ?? this.props.focusZ ?? null;
+    if (z == null) return null;
+    const ray = new THREE.Raycaster();
+    ray.setFromCamera(new THREE.Vector2((px / rect.width) * 2 - 1, -(py / rect.height) * 2 + 1), this.camera);
+    const hit = new THREE.Vector3();
+    if (!ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 0, 1), -z), hit)) return null;
+    const snap = (val: number, lines: number[]) => { const g = lines.find((q) => Math.abs(q - val) < 0.25); return g ?? Math.round(val / 0.05) * 0.05; };
+    return [snap(hit.x, (m.meta?.gridX ?? []).map((g) => g.x)), snap(hit.y, (m.meta?.gridY ?? []).map((g) => g.y)), z];
+  }
+
+  onMove = (e: PointerEvent) => {
+    if (!this.props?.onHover || this.props.hero || e.buttons) return;
+    const now = performance.now();
+    if (now - this.lastHover < 60) return;
+    this.lastHover = now;
+    this.props.onHover(this.pointAt(e.clientX, e.clientY));
+  };
+  lastHover = 0;
+
+  onUp = (e: PointerEvent) => {
+    if (!this.down || this.props.hero) return;
+    const moved = Math.hypot(e.clientX - this.down.x, e.clientY - this.down.y);
+    this.down = null;
+    if (moved > 5) return;
+    this.props.onActivate?.();
+    if (this.props.mode === 'draw') {
+      const p = this.pointAt(e.clientX, e.clientY);
+      if (p) this.props.onPoint?.(p);
+      return;
+    }
+    if (!this.props.onSelect) return;
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    const px = e.clientX - rect.left, py = e.clientY - rect.top;
+    const m = this.props.model;
+    const additive = e.shiftKey || e.ctrlKey || e.metaKey;
+    if (this.props.onSelectNode) {
+      const v0 = new THREE.Vector3();
+      let bn: string | null = null, bd = 7;
+      const zc = this.props.clipZ;
+      for (const n of m.nodes) {
+        if (zc != null && Math.abs(n.z - zc) > 1e-6) continue;
+        v0.set(n.x, n.y, n.z).project(this.camera);
+        if (v0.z > 1) continue;
+        const d = Math.hypot((v0.x + 1) * 0.5 * rect.width - px, (1 - v0.y) * 0.5 * rect.height - py);
+        if (d < bd) { bd = d; bn = n.id; }
+      }
+      if (bn) { this.props.onSelectNode(bn, additive); return; }
+    }
+    const nodes = new Map(m.nodes.map((n) => [n.id, n]));
+    const v = new THREE.Vector3();
+    const toScreen = (x: number, y: number, z: number) => {
+      v.set(x, y, z).project(this.camera);
+      return [(v.x + 1) * 0.5 * rect.width, (1 - v.y) * 0.5 * rect.height, v.z] as const;
+    };
+    let best: string | null = null, bestD = 12;
+    for (const mem of m.members) {
+      if (!this.visible(mem)) continue;
+      const [a, b] = memberEnds(nodes.get(mem.i)!, nodes.get(mem.j)!, mem.offset);
+      const [ax, ay, az] = toScreen(a[0], a[1], a[2]);
+      const [bx, by, bz] = toScreen(b[0], b[1], b[2]);
+      if (az > 1 || bz > 1) continue;
+      const dx = bx - ax, dy = by - ay;
+      const l2 = dx * dx + dy * dy || 1;
+      const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / l2));
+      const d = Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+      if (d < bestD) { bestD = d; best = mem.id; }
+    }
+    this.props.onSelect(best, additive);
+  };
+
+  resize() {
+    const r = this.host.getBoundingClientRect();
+    this.w = Math.max(1, r.width);
+    this.h = Math.max(1, r.height);
+    this.renderer.setSize(this.w, this.h, false);
+    this.renderer.domElement.style.width = '100%';
+    this.renderer.domElement.style.height = '100%';
+    this.labels.setSize(this.w, this.h);
+    this.camera.aspect = this.w / this.h;
+    this.camera.updateProjectionMatrix();
+    for (const m of this.mats) m.resolution.set(this.w, this.h);
+    // re-frame while the user has not moved the camera (the window size settles after layout)
+    if (this.props && !this.userMoved && Math.abs(this.camera.aspect - this.lastAspect) > 0.02) this.setView(this.props.view ?? '3d');
+    this.lastAspect = this.camera.aspect;
+  }
+
+  lines(pos: number[], col: number[], width: number, opacity = 1, dashed = false): LineSegments2 {
+    const g = new LineSegmentsGeometry();
+    g.setPositions(pos);
+    g.setColors(col);
+    const mat = new LineMaterial({ vertexColors: true, linewidth: width, transparent: opacity < 1, opacity, worldUnits: false, dashed, dashSize: 0.35, gapSize: 0.25 });
+    mat.resolution.set(this.w, this.h);
+    this.mats.push(mat);
+    const l = new LineSegments2(g, mat);
+    if (dashed) l.computeLineDistances();
+    return l;
+  }
+
+  clear(group: THREE.Group) {
+    group.traverse((o) => {
+      const any = o as THREE.Mesh;
+      any.geometry?.dispose?.();
+      const mat = any.material as THREE.Material | THREE.Material[] | undefined;
+      if (Array.isArray(mat)) mat.forEach((x) => x.dispose());
+      else mat?.dispose?.();
+      if (o instanceof CSS2DObject) o.element.remove();
+    });
+    group.clear();
+  }
+
+  setView(v: ViewPreset) {
+    const c = this.center;
+    const p = this.camera.position;
+    const flat = v !== '3d';
+    this.camera.fov = flat ? 5 : 34;
+    this.camera.updateProjectionMatrix();
+    const portrait = this.camera.aspect < 1 ? Math.min(6, 0.95 / this.camera.aspect) : 1;
+    const s = portrait * this.size * (flat ? Math.tan((17 * Math.PI) / 180) / Math.tan((2.5 * Math.PI) / 180) : 1) * (this.props?.hero ? 1 : 1.15);
+    if (v === 'top') p.set(c.x, c.y - s * 0.001, c.z + s * 2.0);
+    else if (v === 'front') p.set(c.x, c.y - s * 2.0, c.z);
+    else if (v === 'side') p.set(c.x + s * 2.0, c.y, c.z);
+    else p.set(c.x + s * 1.3, c.y - s * 1.85, c.z + s * 1.05);
+    this.controls.target.copy(c);
+    this.controls.update();
+  }
+
+  update(props: ViewportProps) {
+    const prev = this.props;
+    this.props = props;
+    const theme = props.theme ?? 'light';
+    if (theme !== this.theme || !prev) {
+      this.theme = theme;
+      this.renderer.setClearColor(PAL[theme].bg, 1);
+      this.buildGizmo();
+      this.staticSig = null;
+      this.lastSig = null;
+    }
+    const { model, result } = props;
+    const opts = props.opts ?? defaultViewOpts;
+    if (this.modelKey !== model) {
+      const first = !prev || prev.model.nodes.length !== model.nodes.length;
+      this.modelKey = model;
+      this.computeBounds(model);
+      if (first || props.hero) this.setView(props.view ?? '3d');
+    }
+    const ssig = [model, opts.grid, opts.stories, props.focusZ, theme, props.clipZ];
+    if (!this.staticSig || ssig.some((v, i) => v !== this.staticSig![i])) {
+      this.staticSig = ssig;
+      this.buildStatic(model, opts);
+    }
+    if (prev && props.viewNonce !== prev.viewNonce) { this.userMoved = false; this.setView(props.view ?? '3d'); }
+    if (this.stationKey !== result) {
+      this.stationKey = result;
+      this.stations.clear();
+      if (result) for (const m of model.members) this.stations.set(m.id, memberStations(model, result, m.id, 15, true));
+    }
+    const sig = [model, result, props.display, props.scale, (props.selected ?? []).join('|'), props.focusZ, opts.extrude, opts.shrink, opts.slabs, theme, props.ratios, props.colors, props.clipZ, (props.drawStart ?? []).join(','), (props.selectedNodes ?? []).join('|')];
+    if (this.lastSig && sig.every((v, i) => v === this.lastSig![i])) return;
+    this.lastSig = sig;
+    this.buildDynamic(opts);
+  }
+
+  computeBounds(model: Model) {
+    const b = new THREE.Box3();
+    for (const n of model.nodes) b.expandByPoint(new THREE.Vector3(n.x, n.y, n.z));
+    b.getCenter(this.center);
+    const sz = new THREE.Vector3();
+    b.getSize(sz);
+    this.size = Math.max(sz.x, sz.y, sz.z, 1);
+  }
+
+  buildStatic(model: Model, opts: ViewOpts) {
+    this.clear(this.stat);
+    const P = PAL[this.theme];
+    const zs = model.nodes.map((n) => n.z);
+    const zmin = Math.min(...zs);
+    const grid = new THREE.GridHelper(this.size * 4, 40, P.grid1, P.grid2);
+    grid.rotation.x = Math.PI / 2;
+    grid.position.set(this.center.x, this.center.y, zmin - 0.002);
+    (grid.material as THREE.Material).transparent = true;
+    (grid.material as THREE.Material).opacity = this.theme === 'light' ? 0.7 : 1;
+    this.stat.add(grid);
+    const nodes = new Map(model.nodes.map((n) => [n.id, n]));
+    // support symbols: fixed = block, pinned = pyramid, roller = pyramid on a ball, other = small ball
+    const u = Math.min(this.size * 0.016, 0.45);
+    const cone = new THREE.ConeGeometry(u, u * 1.75, 4);
+    cone.rotateX(-Math.PI / 2);
+    const box = new THREE.BoxGeometry(u * 1.8, u * 1.8, u * 0.9);
+    const ball = new THREE.SphereGeometry(u * 0.42, 12, 8);
+    const cmat = new THREE.MeshBasicMaterial({ color: this.theme === 'light' ? 0x0b5fff : 0x38e1ff, transparent: true, opacity: 0.6 });
+    for (const s of model.supports) {
+      const n = nodes.get(s.node);
+      if (!n) continue;
+      const [ux, uy, uz, rx, ry, rz] = s.fix;
+      const fixed = ux && uy && uz && rx && ry && rz;
+      const pinned = ux && uy && uz && !rx && !ry;
+      if (fixed) {
+        const mesh = new THREE.Mesh(box, cmat);
+        mesh.position.set(n.x, n.y, n.z - u * 0.45);
+        this.stat.add(mesh);
+      } else if (pinned || (uz && !ux && !uy)) {
+        const mesh = new THREE.Mesh(cone, cmat);
+        mesh.position.set(n.x, n.y, n.z - u * 0.88);
+        this.stat.add(mesh);
+        if (!pinned) {
+          const b = new THREE.Mesh(ball, cmat);
+          b.position.set(n.x, n.y, n.z - u * 2.2);
+          this.stat.add(b);
+        }
+      } else {
+        const b = new THREE.Mesh(ball, cmat);
+        b.position.set(n.x, n.y, n.z - u * 0.5);
+        this.stat.add(b);
+      }
+    }
+    if (this.props?.hero) return;
+    const gx = model.meta?.gridX, gy = model.meta?.gridY;
+    if (opts.grid && gx && gy) {
+      const xs = gx.map((g) => g.x), ys = gy.map((g) => g.y);
+      const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+      const off = this.size * 0.08;
+      const z = this.props?.clipZ ?? this.props?.focusZ ?? zmin;
+      const pos: number[] = [], col: number[] = [];
+      const c = hex(this.theme === 'light' ? '#7d8da3' : '#4c5d75');
+      for (const g of gx) { pos.push(g.x, y0 - off, z, g.x, y1 + off, z); col.push(...c, ...c); }
+      for (const g of gy) { pos.push(x0 - off, g.y, z, x1 + off, g.y, z); col.push(...c, ...c); }
+      this.stat.add(this.lines(pos, col, 1, 0.8, true));
+      for (const g of gx) { this.stat.add(this.tag(g.label, g.x, y0 - off * 1.35, z)); this.stat.add(this.tag(g.label, g.x, y1 + off * 1.35, z)); }
+      for (const g of gy) { this.stat.add(this.tag(g.label, x0 - off * 1.35, g.y, z)); this.stat.add(this.tag(g.label, x1 + off * 1.35, g.y, z)); }
+    }
+    const st = model.meta?.stories;
+    if (opts.stories && st && gx && gy && this.props?.clipZ == null) {
+      const xs = gx.map((g) => g.x), ys = gy.map((g) => g.y);
+      const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+      const off = this.size * 0.04;
+      const pos: number[] = [], col: number[] = [];
+      const c = hex(this.theme === 'light' ? '#9fb0c5' : '#33445c');
+      for (const s of st) {
+        const z = s.z;
+        pos.push(x0 - off, y0 - off, z, x1 + off, y0 - off, z, x1 + off, y0 - off, z, x1 + off, y1 + off, z, x1 + off, y1 + off, z, x0 - off, y1 + off, z, x0 - off, y1 + off, z, x0 - off, y0 - off, z);
+        for (let k = 0; k < 8; k++) col.push(...c);
+        this.stat.add(this.tag(`${s.name}  ${s.z >= 0 ? '+' : ''}${s.z.toFixed(2)}`, x1 + off * 2.2, y0 - off * 2.2, z, 'storytag'));
+      }
+      this.stat.add(this.lines(pos, col, 1, 0.55));
+    }
+  }
+
+  tag(text: string, x: number, y: number, z: number, cls = 'gridtag') {
+    const el = document.createElement('div');
+    el.className = cls;
+    el.textContent = text;
+    const o = new CSS2DObject(el);
+    o.position.set(x, y, z);
+    return o;
+  }
+
+  buildDynamic(opts: ViewOpts) {
+    this.clear(this.dyn);
+    this.mats = this.mats.filter((m) => this.stat.children.some((c) => (c as LineSegments2).material === m));
+    const P = PAL[this.theme];
+    const { model, result, display, focusZ } = this.props;
+    const selected = new Set(this.props.selected ?? []);
+    const scale = this.props.scale ?? 1;
+    const nodes = new Map(model.nodes.map((n) => [n.id, n]));
+    const secs = new Map(model.sections.map((s) => [s.id, s]));
+    const key: ForceKey | null = display !== 'none' && display !== 'deformed' && display !== 'stress' && display !== 'design' && result ? display : null;
+    const memberVal = new Map<string, number>();
+    let gmax = 0;
+    if (key) {
+      for (const m of model.members) {
+        const st = this.stations.get(m.id);
+        if (!st) continue;
+        const e = memberExtreme(st, key).absMax;
+        memberVal.set(m.id, e);
+        gmax = Math.max(gmax, e);
+      }
+      let mn = Infinity, mx = -Infinity;
+      for (const st of this.stations.values()) for (const v of st[key]) { mn = Math.min(mn, v); mx = Math.max(mx, v); }
+      this.props.onLegend?.({ min: mn, max: mx, key });
+    } else if (display === 'stress' && result) {
+      for (const m of model.members) {
+        const st = this.stations.get(m.id);
+        if (!st) continue;
+        const s = memberStress(model, st, m.id) / 1000;
+        memberVal.set(m.id, s);
+        gmax = Math.max(gmax, s);
+      }
+      this.props.onLegend?.({ min: 0, max: gmax, key: 'stress' });
+    } else if (display === 'design') {
+      this.props.onLegend?.({ min: 0, max: 1, key: 'design' });
+    } else this.props.onLegend?.(null);
+
+    const inFocus = (zi: number, zj: number) => focusZ == null || (Math.abs(zi - focusZ) < 1e-6 && Math.abs(zj - focusZ) < 1e-6) || (Math.abs(Math.max(zi, zj) - focusZ) < 1e-6 && Math.abs(zi - zj) > 1e-6);
+    const colorOf = (id: string, kind: string | undefined): [number, number, number] => {
+      if (display === 'deformed' && result) return P.dim;
+      if (display === 'design') { const r = this.props.ratios?.get(id); return r === undefined ? P.dim : ratioColor(r); }
+      if ((key || display === 'stress') && gmax > 0) return heat((memberVal.get(id) ?? 0) / gmax);
+      const c = this.props.colors?.get(id);
+      if (c) return hex(c);
+      return kind === 'column' ? P.col : P.beam;
+    };
+    const shrink = opts.shrink ? 0.12 : 0;
+
+    if (opts.extrude) {
+      const tmpM = new THREE.Matrix4();
+      for (const m of model.members) {
+        if (!this.visible(m)) continue;
+        const [pa, pb] = memberEnds(nodes.get(m.i)!, nodes.get(m.j)!, m.offset);
+        const a = { x: pa[0], y: pa[1], z: pa[2] }, b = { x: pb[0], y: pb[1], z: pb[2] };
+        const st = this.stations.get(m.id);
+        const sec = secs.get(m.section)!;
+        const bw = sec.shape?.b ?? Math.sqrt(sec.A), hd = sec.shape?.h ?? Math.sqrt(sec.A);
+        const d = new THREE.Vector3(b.x - a.x, b.y - a.y, b.z - a.z);
+        const L = d.length();
+        const e1 = d.clone().normalize();
+        const vertical = Math.abs(e1.z) > 0.999;
+        const ref = vertical ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 0, 1);
+        const e2 = ref.clone().sub(e1.clone().multiplyScalar(ref.dot(e1))).normalize();
+        const e3 = e1.clone().cross(e2);
+        const len = L * (1 - shrink) - (m.kind === 'column' ? 0 : 0);
+        const geo = new THREE.BoxGeometry(len, hd, bw);
+        let c = colorOf(m.id, m.kind);
+        if (!key && display !== 'stress' && display !== 'design' && !(display === 'deformed' && result)) c = this.props.colors?.get(m.id) ? hex(this.props.colors.get(m.id)!) : hex(m.kind === 'column' ? '#' + P.solidCol.toString(16) : '#' + P.solidBeam.toString(16));
+        if (!inFocus(a.z, b.z)) c = c.map((v) => v * 0.35 + 0.6 * (this.theme === 'light' ? 1 : 0)) as [number, number, number];
+        const ghost = display === 'deformed' && !!result;
+        const mat = new THREE.MeshLambertMaterial({ color: new THREE.Color(...c), transparent: ghost || !inFocus(a.z, b.z), opacity: ghost ? 0.14 : inFocus(a.z, b.z) ? 1 : 0.35, depthWrite: !ghost });
+        const mesh = new THREE.Mesh(geo, mat);
+        const mid = new THREE.Vector3((a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2);
+        if (m.kind !== 'column' && !vertical) mid.add(e2.clone().multiplyScalar(m.upturn ? hd / 2 - 0.12 : -hd / 2));
+        tmpM.makeBasis(e1, e2, e3).setPosition(mid);
+        mesh.applyMatrix4(tmpM);
+        this.dyn.add(mesh);
+        const edges = new THREE.LineSegments(new THREE.EdgesGeometry(geo), new THREE.LineBasicMaterial({ color: selected.has(m.id) ? new THREE.Color(P.sel) : P.edge, transparent: true, opacity: selected.has(m.id) ? 1 : ghost ? 0.15 : 0.45 }));
+        edges.applyMatrix4(tmpM);
+        this.dyn.add(edges);
+        void st;
+      }
+      if (opts.slabs) {
+        const smat = new THREE.MeshLambertMaterial({ color: P.slab, transparent: true, opacity: 0.55, depthWrite: false });
+        for (const p of model.meta?.slabs ?? []) {
+          if (focusZ != null && Math.abs(p.z - focusZ) > 1e-6) continue;
+          if (this.props.clipZ != null && Math.abs(p.z - this.props.clipZ) > 1e-6) continue;
+          const g = new THREE.BoxGeometry(p.x1 - p.x0, p.y1 - p.y0, p.thickness);
+          const mesh = new THREE.Mesh(g, smat);
+          mesh.position.set((p.x0 + p.x1) / 2, (p.y0 + p.y1) / 2, p.z - p.thickness / 2);
+          this.dyn.add(mesh);
+        }
+      }
+    } else {
+      const pos: number[] = [], col: number[] = [];
+      const links: number[] = [], lcol: number[] = [];
+      for (const m of model.members) {
+        if (!this.visible(m)) continue;
+        const na = nodes.get(m.i)!, nb = nodes.get(m.j)!;
+        const [pa, pb] = memberEnds(na, nb, m.offset);
+        const a = { x: pa[0], y: pa[1], z: pa[2] }, b = { x: pb[0], y: pb[1], z: pb[2] };
+        if (m.offset) {
+          const lc = hex(this.theme === 'light' ? '#d9822b' : '#ffb547');
+          links.push(na.x, na.y, na.z, a.x, a.y, a.z, nb.x, nb.y, nb.z, b.x, b.y, b.z);
+          for (let q = 0; q < 4; q++) lcol.push(...lc);
+        }
+        const s0 = shrink / 2, s1 = 1 - shrink / 2;
+        pos.push(a.x + (b.x - a.x) * s0, a.y + (b.y - a.y) * s0, a.z + (b.z - a.z) * s0, a.x + (b.x - a.x) * s1, a.y + (b.y - a.y) * s1, a.z + (b.z - a.z) * s1);
+        let c = colorOf(m.id, m.kind);
+        if (!inFocus(a.z, b.z)) c = this.theme === 'light' ? (c.map((v) => v * 0.25 + 0.72) as [number, number, number]) : (c.map((v) => v * 0.22) as [number, number, number]);
+        col.push(...c, ...c);
+      }
+      this.dyn.add(this.lines(pos, col, this.props.hero ? 2.2 : 2.6));
+      if (links.length) this.dyn.add(this.lines(links, lcol, 1.6, 0.9, true));
+      const shown = this.props.clipZ == null ? model.nodes : model.nodes.filter((n) => Math.abs(n.z - this.props.clipZ!) < 1e-6);
+      const npos = new Float32Array(shown.length * 3);
+      shown.forEach((n, i) => npos.set([n.x, n.y, n.z], i * 3));
+      const pg = new THREE.BufferGeometry();
+      pg.setAttribute('position', new THREE.BufferAttribute(npos, 3));
+      this.dyn.add(new THREE.Points(pg, new THREE.PointsMaterial({ color: P.node, size: this.props.hero ? 2.5 : 3.5, sizeAttenuation: false, transparent: true, opacity: 0.7 })));
+      // release markers: small circles near released ends
+      if (!this.props.hero) {
+        const rp: number[] = [], rc: number[] = [];
+        const c = hex(this.theme === 'light' ? '#d9822b' : '#ffb547');
+        for (const m of model.members) {
+          const r = m.releases;
+          if (!r || !this.visible(m)) continue;
+          const [pa, pb] = memberEnds(nodes.get(m.i)!, nodes.get(m.j)!, m.offset);
+          const a = { x: pa[0], y: pa[1], z: pa[2] }, b = { x: pb[0], y: pb[1], z: pb[2] };
+          for (const [end, f] of [['i', 0.08], ['j', 0.92]] as const) {
+            const rel = r[end];
+            if (!rel || !(rel.M2 || rel.M3 || rel.T)) continue;
+            rp.push(a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f, a.z + (b.z - a.z) * f);
+            rc.push(...c);
+          }
+        }
+        if (rp.length) {
+          const g = new THREE.BufferGeometry();
+          g.setAttribute('position', new THREE.Float32BufferAttribute(rp, 3));
+          g.setAttribute('color', new THREE.Float32BufferAttribute(rc, 3));
+          this.dyn.add(new THREE.Points(g, new THREE.PointsMaterial({ vertexColors: true, size: 9, sizeAttenuation: false })));
+        }
+      }
+    }
+
+    if (!opts.extrude && opts.slabs && !this.props.hero) {
+      const fillMat = new THREE.MeshBasicMaterial({ color: P.slab, transparent: true, opacity: this.theme === 'light' ? 0.45 : 0.35, side: THREE.DoubleSide, depthWrite: false });
+      const op: number[] = [], oc: number[] = [];
+      const ec = hex(this.theme === 'light' ? '#9db1c9' : '#3c5270');
+      for (const p of model.meta?.slabs ?? []) {
+        if (focusZ != null && Math.abs(p.z - focusZ) > 1e-6) continue;
+        if (this.props.clipZ != null && Math.abs(p.z - this.props.clipZ) > 1e-6) continue;
+        const g = new THREE.PlaneGeometry(p.x1 - p.x0, p.y1 - p.y0);
+        const mesh = new THREE.Mesh(g, fillMat);
+        mesh.position.set((p.x0 + p.x1) / 2, (p.y0 + p.y1) / 2, p.z - 0.01);
+        this.dyn.add(mesh);
+        const ins = Math.min(p.x1 - p.x0, p.y1 - p.y0) * 0.06;
+        const x0 = p.x0 + ins, x1 = p.x1 - ins, y0 = p.y0 + ins, y1 = p.y1 - ins, z = p.z - 0.01;
+        op.push(x0, y0, z, x1, y0, z, x1, y0, z, x1, y1, z, x1, y1, z, x0, y1, z, x0, y1, z, x0, y0, z);
+        for (let q = 0; q < 8; q++) oc.push(...ec);
+        if (this.props.clipZ != null) this.dyn.add(this.tag(`${p.type === 'two-way' ? '2 ทาง' : p.type === 'cantilever' ? 'ยื่น' : '1 ทาง'} ${Math.round(p.thickness * 100)}`, (p.x0 + p.x1) / 2, (p.y0 + p.y1) / 2, p.z, 'slabtag'));
+      }
+      if (op.length) this.dyn.add(this.lines(op, oc, 1, 0.8));
+    }
+
+    if (result && display === 'deformed' && opts.extrude) {
+      // extruded deflected shape: each member swept as a box section along its elastic curve
+      let dmax = 0;
+      for (const st of this.stations.values()) for (const d of st.defl) dmax = Math.max(dmax, Math.hypot(d[0], d[1], d[2]));
+      const k = dmax > 0 ? (this.size * 0.06 * scale) / dmax : 0;
+      const pos: number[] = [], col: number[] = [], idx: number[] = [];
+      for (const m of model.members) {
+        const st = this.stations.get(m.id);
+        if (!st || !this.visible(m)) continue;
+        const sec = secs.get(m.section)!;
+        const bw = sec.shape?.b ?? Math.sqrt(sec.A), hd = sec.shape?.h ?? Math.sqrt(sec.A);
+        const R = st.R;
+        const e2 = [R[3], R[4], R[5]], e3 = [R[6], R[7], R[8]];
+        const beam = m.kind !== 'column' && Math.abs(R[2]) < 0.999;
+        const c2 = beam ? (m.upturn ? hd / 2 - 0.12 : -hd / 2) : 0;
+        const corners = [[-hd / 2, -bw / 2], [hd / 2, -bw / 2], [hd / 2, bw / 2], [-hd / 2, bw / 2]];
+        const base = pos.length / 3;
+        for (let q = 0; q < st.s.length; q++) {
+          const t = st.s[q], d = st.defl[q];
+          const cx = st.origin[0] + R[0] * t + d[0] * k, cy = st.origin[1] + R[1] * t + d[1] * k, cz = st.origin[2] + R[2] * t + d[2] * k;
+          const hc = heat(Math.hypot(d[0], d[1], d[2]) / (dmax || 1));
+          for (const [a2, a3] of corners) {
+            const o2 = a2 + c2;
+            pos.push(cx + e2[0] * o2 + e3[0] * a3, cy + e2[1] * o2 + e3[1] * a3, cz + e2[2] * o2 + e3[2] * a3);
+            col.push(...hc);
+          }
+        }
+        for (let q = 0; q < st.s.length - 1; q++) {
+          for (let f = 0; f < 4; f++) {
+            const a0 = base + q * 4 + f, a1 = base + q * 4 + ((f + 1) % 4), b0 = a0 + 4, b1 = a1 + 4;
+            idx.push(a0, b0, a1, a1, b0, b1);
+          }
+        }
+        const last = base + (st.s.length - 1) * 4;
+        idx.push(base, base + 1, base + 2, base, base + 2, base + 3, last, last + 2, last + 1, last, last + 3, last + 2);
+      }
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+      g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+      g.setIndex(idx);
+      g.computeVertexNormals();
+      this.dyn.add(new THREE.Mesh(g, new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide })));
+      this.props.onLegend?.({ min: 0, max: dmax * 1000, key: 'defl' });
+    } else if (result && display === 'deformed') {
+      let dmax = 0;
+      for (const st of this.stations.values()) for (const d of st.defl) dmax = Math.max(dmax, Math.hypot(d[0], d[1], d[2]));
+      const k = dmax > 0 ? (this.size * 0.06 * scale) / dmax : 0;
+      const dp: number[] = [], dc: number[] = [];
+      for (const m of model.members) {
+        const st = this.stations.get(m.id);
+        if (!st || !this.visible(m)) continue;
+        const a = { x: st.origin[0], y: st.origin[1], z: st.origin[2] };
+        const R = st.R;
+        for (let s = 0; s < st.s.length - 1; s++) {
+          for (const q of [s, s + 1]) {
+            const t = st.s[q], d = st.defl[q];
+            dp.push(a.x + R[0] * t + d[0] * k, a.y + R[1] * t + d[1] * k, a.z + R[2] * t + d[2] * k);
+            dc.push(...heat(Math.hypot(d[0], d[1], d[2]) / (dmax || 1)));
+          }
+        }
+      }
+      this.dyn.add(this.lines(dp, dc, 3));
+      this.props.onLegend?.({ min: 0, max: dmax * 1000, key: 'defl' });
+    }
+
+    if (key && gmax > 0) {
+      const k = (this.size * 0.12 * scale) / gmax;
+      const tri: number[] = [], tcol: number[] = [], edge: number[] = [], ecol: number[] = [];
+      const pos3 = hex(P.pos), neg3 = hex(P.neg);
+      const axis = key === 'M3' || key === 'V2' || key === 'N' ? 1 : 2;
+      const sign = key === 'M3' ? -1 : 1;
+      for (const m of model.members) {
+        const st = this.stations.get(m.id);
+        if (!st || !this.visible(m)) continue;
+        const nb = nodes.get(m.j)!;
+        const a = { x: st.origin[0], y: st.origin[1], z: st.origin[2] };
+        if (!inFocus(nodes.get(m.i)!.z, nb.z)) continue;
+        const R = st.R;
+        const dir = [R[axis * 3], R[axis * 3 + 1], R[axis * 3 + 2]];
+        const vals = st[key];
+        const Pp = (q: number) => [a.x + R[0] * st.s[q], a.y + R[1] * st.s[q], a.z + R[2] * st.s[q]];
+        const Q = (q: number) => { const p = Pp(q); const o = sign * vals[q] * k; return [p[0] + dir[0] * o, p[1] + dir[1] * o, p[2] + dir[2] * o]; };
+        for (let q = 0; q < vals.length - 1; q++) {
+          const p0 = Pp(q), p1 = Pp(q + 1), q0 = Q(q), q1 = Q(q + 1);
+          const c0 = vals[q] >= 0 ? pos3 : neg3, c1 = vals[q + 1] >= 0 ? pos3 : neg3;
+          tri.push(...p0, ...q0, ...p1, ...p1, ...q0, ...q1);
+          tcol.push(...c0, ...c0, ...c1, ...c1, ...c0, ...c1);
+          edge.push(...q0, ...q1);
+          ecol.push(...c0, ...c1);
+        }
+      }
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(tri, 3));
+      g.setAttribute('color', new THREE.Float32BufferAttribute(tcol, 3));
+      this.dyn.add(new THREE.Mesh(g, new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, opacity: this.theme === 'light' ? 0.28 : 0.32, side: THREE.DoubleSide, depthWrite: false })));
+      if (edge.length) this.dyn.add(this.lines(edge, ecol, 1.4, 0.9));
+    }
+
+    if (this.props.drawStart) {
+      const [x, y, z] = this.props.drawStart;
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute([x, y, z], 3));
+      this.dyn.add(new THREE.Points(g, new THREE.PointsMaterial({ color: new THREE.Color(P.sel), size: 14, sizeAttenuation: false, depthTest: false })));
+    }
+    for (const id of selected) {
+      const m = model.members.find((x) => x.id === id);
+      if (!m || !this.visible(m)) continue;
+      const [pa, pb] = memberEnds(nodes.get(m.i)!, nodes.get(m.j)!, m.offset);
+      const a = { x: pa[0], y: pa[1], z: pa[2] }, b = { x: pb[0], y: pb[1], z: pb[2] };
+      const c = hex(P.sel);
+      this.dyn.add(this.lines([a.x, a.y, a.z, b.x, b.y, b.z], [...c, ...c], 5));
+      this.dyn.add(this.lines([a.x, a.y, a.z, b.x, b.y, b.z], [...c, ...c], 12, 0.22));
+      if (selected.size <= 3) this.dyn.add(this.tag(m.id, (a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2, 'memtag'));
+    }
+    const sn = this.props.selectedNodes ?? [];
+    if (sn.length) {
+      const pts: number[] = [];
+      for (const id of sn) { const n = nodes.get(id); if (n && (this.props.clipZ == null || Math.abs(n.z - this.props.clipZ) < 1e-6)) pts.push(n.x, n.y, n.z); }
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+      this.dyn.add(new THREE.Points(g, new THREE.PointsMaterial({ color: new THREE.Color(P.sel), size: 12, sizeAttenuation: false, depthTest: false })));
+      if (sn.length <= 3) for (const id of sn) { const n = nodes.get(id); if (n) this.dyn.add(this.tag(id, n.x, n.y, n.z, 'memtag')); }
+    }
+  }
+
+  draw() {
+    const r = this.renderer;
+    r.setViewport(0, 0, this.w, this.h);
+    r.setScissorTest(false);
+    r.clear();
+    r.render(this.scene, this.camera);
+    this.labels.render(this.scene, this.camera);
+    if (!this.props?.hero && (this.props?.opts ?? defaultViewOpts).axes) {
+      const s = 96;
+      const dir = new THREE.Vector3().subVectors(this.camera.position, this.controls.target).normalize().multiplyScalar(4);
+      this.gizmoCam.position.copy(dir);
+      this.gizmoCam.lookAt(0, 0, 0);
+      r.setScissorTest(true);
+      r.setScissor(12, 12, s, s);
+      r.setViewport(12, 12, s, s);
+      r.clearDepth();
+      r.render(this.gizmo, this.gizmoCam);
+      r.setScissorTest(false);
+    }
+  }
+
+  dispose() {
+    cancelAnimationFrame(this.raf);
+    this.ro.disconnect();
+    this.clear(this.dyn);
+    this.clear(this.stat);
+    this.controls.dispose();
+    this.renderer.dispose();
+    this.renderer.domElement.remove();
+    this.labels.domElement.remove();
+  }
+}
+
+export default function Viewport(props: ViewportProps) {
+  const host = useRef<HTMLDivElement>(null);
+  const ctl = useRef<Ctl | null>(null);
+  useEffect(() => {
+    if (!host.current) return;
+    let c: Ctl;
+    try {
+      c = new Ctl(host.current, !!props.hero);
+    } catch {
+      host.current.innerHTML = '<div style="padding:24px;color:#4f5d70">เบราว์เซอร์นี้เปิด WebGL ไม่ได้ จึงแสดงโมเดล 3 มิติไม่ได้</div>';
+      return;
+    }
+    ctl.current = c;
+    c.update(props);
+    return () => { c.dispose(); ctl.current = null; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  useEffect(() => { ctl.current?.update(props); });
+  return <div ref={host} style={{ position: 'absolute', inset: 0, overflow: 'hidden', zIndex: 0 }} />;
+}

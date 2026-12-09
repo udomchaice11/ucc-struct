@@ -1,0 +1,246 @@
+// UCC STRUCT model schema v1 — units: kN, m, kPa (kN/m²)
+// Global axes: X, Y horizontal, Z up.
+// Member local axes: 1 along member (i → j), 2 "up" (global Z projected; global X for vertical members), 3 = 1 × 2.
+
+export type DOF6 = [number, number, number, number, number, number];
+export type Fix6 = [boolean, boolean, boolean, boolean, boolean, boolean];
+
+export interface NodeDef {
+  id: string;
+  x: number;
+  y: number;
+  z: number;
+}
+
+export interface Material {
+  id: string;
+  name: string;
+  /** Young's modulus, kPa */
+  E: number;
+  /** Shear modulus, kPa */
+  G: number;
+  /** Unit weight, kN/m³ */
+  gamma: number;
+  /** Concrete strength f'c, MPa (concrete only) */
+  fc?: number;
+  /** Main rebar yield fy, MPa */
+  fy?: number;
+  /** Stirrup / tie yield fys, MPa */
+  fys?: number;
+}
+
+export interface Section {
+  id: string;
+  name: string;
+  /** Area, m² */
+  A: number;
+  /** Moment of inertia about local 3 (bending in 1-2 plane), m⁴ */
+  I33: number;
+  /** Moment of inertia about local 2 (bending in 1-3 plane), m⁴ */
+  I22: number;
+  /** Torsion constant, m⁴ */
+  J: number;
+  shape?: { kind: 'rect'; b: number; h: number };
+}
+
+export type MemberKind = 'beam' | 'column' | 'brace';
+
+export interface Release {
+  /** Torsion about local 1 */
+  T?: boolean;
+  /** Moment about local 2 */
+  M2?: boolean;
+  /** Moment about local 3 */
+  M3?: boolean;
+}
+
+export interface MemberDef {
+  id: string;
+  i: string;
+  j: string;
+  section: string;
+  material: string;
+  kind?: MemberKind;
+  /** Rotation of local 2/3 axes about local 1, degrees */
+  angle?: number;
+  releases?: { i?: Release; j?: Release };
+  /** Display only: beam top sits above the slab (upturned beam) */
+  upturn?: boolean;
+  /**
+   * Rigid end offsets, global m: the flexible member runs from node i + offset.i to node j + offset.j
+   * and is tied to its nodes by rigid links (used for dropped beams and rigid zones).
+   */
+  offset?: { i?: [number, number, number]; j?: [number, number, number] };
+  /** Display colour chosen by the user, #rrggbb */
+  color?: string;
+}
+
+export interface SupportDef {
+  node: string;
+  /** Restrained DOFs: UX, UY, UZ, RX, RY, RZ */
+  fix: Fix6;
+}
+
+export type CaseKind = 'dead' | 'superdead' | 'live' | 'wind' | 'seismic' | 'other';
+
+export interface LoadCase {
+  id: string;
+  name: string;
+  kind: CaseKind;
+  /** Self-weight multiplier (applied in −Z) */
+  selfWeight?: number;
+}
+
+export interface NodalLoad {
+  case: string;
+  node: string;
+  /** FX, FY, FZ (kN), MX, MY, MZ (kN·m) in global axes */
+  F: DOF6;
+}
+
+/** GX/GY/GZ global force, L1/L2/L3 local force, T distributed torque about local 1 (kN·m/m) */
+export type LoadDir = 'GX' | 'GY' | 'GZ' | 'L1' | 'L2' | 'L3' | 'T';
+
+export interface MemberLoad {
+  case: string;
+  member: string;
+  dir: LoadDir;
+  /** Intensity at the start of the loaded length, kN/m (or kN·m/m for T) */
+  w: number;
+  /** Intensity at the end of the loaded length (default = w) */
+  w2?: number;
+  /** Start of the loaded length as a fraction of member length (default 0) */
+  a?: number;
+  /** End of the loaded length as a fraction of member length (default 1) */
+  b?: number;
+  /** Object that created the load (slab panel id), so the load goes when the object is removed */
+  src?: string;
+}
+
+export interface Combo {
+  id: string;
+  name: string;
+  factors: Record<string, number>;
+  /** 'strength' combos are used for design, 'service' for deflection */
+  kind?: 'strength' | 'service';
+}
+
+export interface Story {
+  name: string;
+  z: number;
+}
+
+export interface Diaphragm {
+  id: string;
+  nodes: string[];
+}
+
+export interface Group {
+  name: string;
+  members: string[];
+}
+
+export interface SlabPanel {
+  id: string;
+  story: string;
+  /** Corner coordinates and spans */
+  x0: number; y0: number; x1: number; y1: number; z: number;
+  type: 'two-way' | 'one-way-x' | 'one-way-y' | 'plank' | 'cantilever';
+  /** Load case ids the panel loads go to (defaults DL, SDL, LL) */
+  cases?: { dead: string; sdl: string; live: string };
+  /** Superimposed dead load, kN/m² (dead = self-weight + sdl) */
+  sdl?: number;
+  thickness: number;
+  /** Factored-free area loads used for slab design, kN/m² */
+  dead: number;
+  live: number;
+  /** Edges continuous with a neighbouring panel: [x0 edge, x1 edge, y0 edge, y1 edge] */
+  continuous: [boolean, boolean, boolean, boolean];
+}
+
+export interface ModelMeta {
+  mode?: 'building' | 'general' | 'bridge';
+  gridX?: { label: string; x: number }[];
+  gridY?: { label: string; y: number }[];
+  stories?: Story[];
+  slabs?: SlabPanel[];
+  note?: string;
+  /** Allowable soil bearing for footing design, kN/m² */
+  qa?: number;
+  /** Seismic weight per level (index = level), kN */
+  seismicWeight?: number[];
+  /** Equivalent static base shear, kN */
+  baseShear?: number;
+  /** Lateral load calculation shown in the loads window and the report */
+  lateral?: {
+    wind?: { method: string; levels: { story: string; z: number; px: number; py: number; Fx: number; Fy: number }[] };
+    seismic?: {
+      method: string; Cs: number; k: number; W: number; V: number; H: number;
+      SDS?: number; SD1?: number; Fa?: number; Fv?: number; T?: number; Sa?: number; R?: number; Ie?: number; Cd?: number;
+      levels: { story: string; z: number; W: number; F: number }[];
+    };
+    combos: string;
+  };
+}
+
+export interface Model {
+  version: 1;
+  name: string;
+  units: 'kN-m';
+  nodes: NodeDef[];
+  members: MemberDef[];
+  materials: Material[];
+  sections: Section[];
+  supports: SupportDef[];
+  cases: LoadCase[];
+  nodalLoads: NodalLoad[];
+  memberLoads: MemberLoad[];
+  combos: Combo[];
+  diaphragms?: Diaphragm[];
+  groups?: Group[];
+  /** Members designed together with one reinforcement layout (beam/column marks such as B1, C1) */
+  designGroups?: Group[];
+  analysis?: { dim: '3D' | 'XZ' | 'XY' };
+  meta?: ModelMeta;
+}
+
+/** A linearly varying load piece on a member, local axes: [w1, w2, w3, torque] at positions a → b (m). */
+export interface Seg {
+  a: number;
+  b: number;
+  wa: [number, number, number, number];
+  wb: [number, number, number, number];
+}
+
+export interface LoadResult {
+  id: string;
+  name: string;
+  /** 6 DOF per node, in model.nodes order */
+  disp: Float64Array;
+  /** Reactions at supported nodes, global: FX, FY, FZ, MX, MY, MZ */
+  reactions: Record<string, number[]>;
+  /** Member end forces acting on the member, local axes (12 values: end i then end j) */
+  end: Record<string, Float64Array>;
+  /** Member end displacements in local axes, including rotations recovered at released ends */
+  local: Record<string, Float64Array>;
+  /** Member loads as local segments */
+  segs: Record<string, Seg[]>;
+  /** Rigid-diaphragm master displacements */
+  dia?: Record<string, { x: number; y: number; ux: number; uy: number; rz: number }>;
+}
+
+export interface AnalysisStats {
+  nodes: number;
+  members: number;
+  dof: number;
+  equations: number;
+  profile: number;
+  ms: number;
+  warnings: string[];
+}
+
+export interface AnalysisResult {
+  cases: Record<string, LoadResult>;
+  combos: Record<string, LoadResult>;
+  stats: AnalysisStats;
+}

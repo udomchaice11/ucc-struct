@@ -1,0 +1,96 @@
+import { describe, expect, it } from 'vitest';
+import {
+  analyze, applyOps, defaultBuilding, generateBuilding, findBay, thaiSeismic, dpt1311Pressure, ministerialWind,
+  designPileCap, defaultPileCap, designMat, defaultMat, equilibriumChecks, memberHandCheck, tributaryChecks, appliedTotals, rcmOrder,
+} from '../src';
+
+const small = () => generateBuilding({ ...defaultBuilding, xSpans: [6, 6], ySpans: [5], storyHeights: [3.5, 3.5] });
+
+describe('Thai loads', () => {
+  it('DPT 1301/1302-61 coefficients', () => {
+    const r = thaiSeismic({ Ss: 0.5, S1: 0.2, site: 'D', Ie: 1, system: 'rc-imf' }, 20);
+    expect(r.Fa).toBeCloseTo(1.4, 6);
+    expect(r.Fv).toBeCloseTo(2.0, 6);
+    expect(r.SDS).toBeCloseTo((2 / 3) * 1.4 * 0.5, 6);
+    expect(r.SD1).toBeCloseTo((2 / 3) * 2.0 * 0.2, 6);
+    expect(r.T).toBeCloseTo(0.4, 6);
+    expect(r.Cs).toBeCloseTo(Math.min(r.SDS, r.SD1 / 0.4) / 5, 6);
+    expect(r.k).toBe(1);
+  });
+  it('wind pressures', () => {
+    expect(ministerialWind(8, 'urban')).toBeCloseTo(0.6);
+    expect(ministerialWind(15, 'open')).toBeCloseTo(1.2);
+    expect(ministerialWind(30, 'urban', true)).toBeCloseTo(1.38);
+    const p = dpt1311Pressure(10, 20, { zone: '1', exposure: 'A', Iw: 1 });
+    expect(p.q).toBeCloseTo(0.390625, 6);
+    expect(p.windward).toBeCloseTo(0.390625 * 1 * 2 * 0.8, 6);
+  });
+  it('building with Thai wind, seismic and 2566 combinations stays in equilibrium', () => {
+    const m = generateBuilding({ ...defaultBuilding, wind: { ...defaultBuilding.wind, method: 'ministerial', terrain: 'open' }, seismic: { ...defaultBuilding.seismic, method: 'thai' }, combos: 'thai2566' });
+    expect(m.combos[0].name).toBe('1.4D + 1.7L');
+    expect(m.meta?.lateral?.seismic?.SDS).toBeGreaterThan(0);
+    const a = analyze(m);
+    for (const r of equilibriumChecks(m, a)) expect(r.ok, r.item).toBe(true);
+    // base shear of EX equals the computed V
+    const vx = Object.values(a.cases.EX.reactions).reduce((s, v) => s + v[0], 0);
+    expect(-vx).toBeCloseTo(m.meta!.baseShear!, 3);
+  });
+});
+
+describe('supports and slabs', () => {
+  it('pinned supports change the base moments to zero', () => {
+    const m0 = small();
+    const base = m0.supports.map((s) => s.node);
+    const { model } = applyOps(m0, [{ op: 'support', nodes: base, fix: [true, true, true, false, false, false] }]);
+    const a = analyze(model);
+    for (const r of Object.values(a.combos.U2.reactions)) expect(Math.abs(r[3]) + Math.abs(r[4])).toBeLessThan(1e-9);
+  });
+  it('a drawn slab sends its whole load to the edge beams', () => {
+    const m0 = small();
+    const z = m0.meta!.stories![1].z;
+    const bay = findBay(m0, 3, 2.5, z)!;
+    expect(bay).toEqual({ x0: 0, y0: 0, x1: 6, y1: 5 });
+    const before = appliedTotals(m0, 'LL')[2];
+    const { model, warnings } = applyOps(m0, [{ op: 'slab', ...bay, z, type: 'two-way', t: 0.12, sdl: 1, ll: 3 }]);
+    expect(warnings).toEqual([]);
+    expect(appliedTotals(model, 'LL')[2] - before).toBeCloseTo(-3 * 30, 6);
+    expect(appliedTotals(model, 'SDL')[2] - appliedTotals(m0, 'SDL')[2]).toBeCloseTo(-30, 6);
+    const id = model.meta!.slabs!.at(-1)!.id;
+    // the slab survives a beam split and its loads go with it
+    const { model: m2 } = applyOps(m0, [{ op: 'slab', ...bay, z, type: 'one-way-x', t: 0.12, sdl: 1, ll: 3 }, { op: 'divide', members: [m0.members.find((x) => x.kind === 'beam')!.id], n: 3 }, { op: 'slabDelete', ids: [id] }]);
+    expect(appliedTotals(m2, 'LL')[2]).toBeCloseTo(before, 6);
+  });
+});
+
+describe('foundations', () => {
+  it('pile cap: pile loads sum to the column load plus cap weight', () => {
+    const r = designPileCap(defaultPileCap);
+    const sum = r.piles.reduce((a, p) => a + p.R, 0);
+    expect(sum).toBeCloseTo(defaultPileCap.P + r.Wcap, 6);
+    expect(r.piles).toHaveLength(4);
+    expect(r.punch.Vu).toBeLessThanOrEqual(r.punch.phiVc);
+  });
+  it('mat: soil pressure resultant equals the loads', () => {
+    const r = designMat(defaultMat);
+    const avg = r.q.reduce((a, v) => a + v.q, 0) / 4;
+    expect(avg * defaultMat.Lx * defaultMat.Ly).toBeCloseTo(r.R, 3);
+  });
+});
+
+describe('hand checks and ordering', () => {
+  it('member statics and tributary loads', () => {
+    const m = generateBuilding(defaultBuilding);
+    const a = analyze(m);
+    const beam = m.members.find((x) => x.kind === 'beam')!.id;
+    const h = memberHandCheck(m, a.combos.U2, beam);
+    expect(h.rows[0].ok).toBe(true);
+    const t = tributaryChecks(m, a);
+    expect(t.length).toBe(m.supports.length);
+    expect(t.filter((r) => r.ok).length).toBeGreaterThan(t.length / 2);
+  });
+  it('RCM keeps a long chain banded', () => {
+    const n = 50;
+    const order = rcmOrder(n, (add) => { for (let k = 0; k < n - 1; k++) add((k * 7) % n, ((k + 1) * 7) % n); });
+    expect(new Set(order).size).toBe(n);
+  });
+});

@@ -1,0 +1,19 @@
+{
+  "name": "ucc-struct",
+  "private": true,
+  "version": "0.4.0",
+  "workspaces": [
+    "packages/solver",
+    "apps/web",
+    "apps/api"
+  ],
+  "scripts": {
+    "test": "npm run test -w @udomstr/solver",
+    "dev": "npm run dev -w @udomstr/web",
+    "build": "npm run build -w @udomstr/web",
+    "deploy": "npm run build && npx wrangler deploy"
+  },
+  "devDependencies": {
+    "wrangler": "^4.45.0"
+  }
+}
