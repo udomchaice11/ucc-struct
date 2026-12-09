@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef } from 'react';
 import type { ForceKey, Model } from '@udomstr/solver';
-import type { Display } from './Viewport';
+import type { Display, LabelDensity } from './Viewport';
 
 export type ResultLayer = 'model' | 'loads' | 'force' | 'movement' | 'reaction' | 'design';
 export type DisplacementAxis = 'X' | 'Y' | 'Z';
@@ -20,11 +20,11 @@ const forces: { id: ForceKey | 'stress'; title: string }[] = [
   { id: 'stress', title: 'ความเค้น' },
 ];
 
-export default function ResultsDock({ model, ready, layer, display, axis, source, resultId, scale, showValues, onLayer, onDisplay, onAxis, onSource, onResult, onScale, onValues }: {
+export default function ResultsDock({ model, ready, layer, display, axis, source, resultId, scale, showValues, labelDensity, onLayer, onDisplay, onAxis, onSource, onResult, onScale, onValues, onLabelDensity }: {
   model: Model; ready: boolean; layer: ResultLayer; display: Display; axis?: DisplacementAxis; source: ResultSource;
-  resultId: string; scale: number; showValues: boolean;
+  resultId: string; scale: number; showValues: boolean; labelDensity: LabelDensity;
   onLayer: (layer: ResultLayer) => void; onDisplay: (display: Display) => void; onAxis: (axis?: DisplacementAxis | 'beam') => void;
-  onSource: (source: ResultSource) => void; onResult: (id: string) => void; onScale: (scale: number) => void; onValues: () => void;
+  onSource: (source: ResultSource) => void; onResult: (id: string) => void; onScale: (scale: number) => void; onValues: () => void; onLabelDensity: (density: LabelDensity) => void;
 }) {
   const options = source === 'case' ? model.cases : model.combos;
   const dockRef = useRef<HTMLElement>(null);
@@ -72,6 +72,13 @@ export default function ResultsDock({ model, ready, layer, display, axis, source
         </label>}
         {layer === 'design' && <span className="mute">สรุปจากชุดโหลดที่ใช้ตรวจออกแบบ · เลือกชิ้นส่วนในแผงด้านขวา</span>}
       </>}
+      <label className="results-dock__labels">ป้ายข้อมูล
+        <select className="tb-select" value={labelDensity} onChange={(event) => onLabelDensity(event.target.value as LabelDensity)}>
+          <option value="auto">อัตโนมัติ</option>
+          <option value="selection">เฉพาะที่เลือก</option>
+          <option value="off">ซ่อนป้ายข้อมูล</option>
+        </select>
+      </label>
     </div>
   </section>;
 }

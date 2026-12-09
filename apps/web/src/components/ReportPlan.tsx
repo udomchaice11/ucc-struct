@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import { memberStations, type LoadResult, type Model, type NodeDef } from '@udomstr/solver';
 import { slabLoadForCase } from '../lib/appliedLoads';
 import { fmt } from '../lib/format';
+import { LabelSpace } from '../lib/labelSpace';
 
 type PlanKind = 'frame' | 'load' | 'M3' | 'V2' | 'UZ' | 'reaction';
 const captions: Record<PlanKind, string> = {
@@ -34,15 +35,9 @@ function drawPlan(ctx: CanvasRenderingContext2D, model: Model, level: number, ki
     ctx.beginPath(); ctx.strokeStyle = color; ctx.lineWidth = weight;
     ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke();
   };
-  const tag = (value: string, px: number, py: number, color = ink) => {
-    ctx.font = '600 21px "IBM Plex Sans Thai", sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    const length = ctx.measureText(value).width;
-    ctx.fillStyle = '#fffffff2';
-    ctx.fillRect(px - length / 2 - 4, py - 13, length + 8, 26);
-    ctx.fillStyle = color;
-    ctx.fillText(value, px, py);
+  const labels: { value: string; x: number; y: number; color: string; priority: number }[] = [];
+  const tag = (value: string, px: number, py: number, color = ink, priority = 0) => {
+    labels.push({ value, x: px, y: py, color, priority });
   };
   const loadFactors = Object.entries(factors);
   const beamLoads = new Map<string, number>();
@@ -62,8 +57,8 @@ function drawPlan(ctx: CanvasRenderingContext2D, model: Model, level: number, ki
   for (const grid of model.meta?.gridX ?? []) line(x(grid.x), 35, x(grid.x), height - 35, '#bec9d2', 1.25);
   for (const grid of model.meta?.gridY ?? []) line(42, y(grid.y), width - 42, y(grid.y), '#bec9d2', 1.25);
   ctx.setLineDash([]);
-  for (const grid of model.meta?.gridX ?? []) if ((model.meta?.gridX?.length ?? 0) <= 20) tag(grid.label, x(grid.x), 22);
-  for (const grid of model.meta?.gridY ?? []) if ((model.meta?.gridY?.length ?? 0) <= 20) tag(grid.label, 27, y(grid.y));
+  for (const grid of model.meta?.gridX ?? []) tag(grid.label, x(grid.x), 22, ink, 3);
+  for (const grid of model.meta?.gridY ?? []) tag(grid.label, 27, y(grid.y), ink, 3);
   const beams = model.members.flatMap((member) => {
     const a = indices.get(member.i)?.node, b = indices.get(member.j)?.node;
     return member.kind !== 'column' && a && b && onLevel(a.z) && onLevel(b.z) ? [{ member, a, b }] : [];
@@ -103,7 +98,7 @@ function drawPlan(ctx: CanvasRenderingContext2D, model: Model, level: number, ki
     }
     if (beams.length <= 60) {
       const i = values.reduce((best, value, index) => Math.abs(value) > Math.abs(values[best]) ? index : best, 0);
-      if (Math.abs(values[i]) > peak * 0.03) tag(fmt(values[i], 1), ...offset(positions[i] / length, values[i]), values[i] >= 0 ? positive : negative);
+      if (Math.abs(values[i]) > peak * 0.03) tag(fmt(values[i], 1), ...offset(positions[i] / length, values[i]), values[i] >= 0 ? positive : negative, Math.abs(values[i]) / peak);
     }
   }
   for (const { member, a, b } of beams) {
@@ -120,6 +115,20 @@ function drawPlan(ctx: CanvasRenderingContext2D, model: Model, level: number, ki
   if (kind === 'reaction' || kind === 'UZ') for (const node of levelNodes) {
     const number = kind === 'reaction' ? result.reactions[node.id]?.[2] : result.disp[indices.get(node.id)!.index * 6 + 2] * 1000;
     if (number != null && Number.isFinite(number)) tag(fmt(number, 2), x(node.x), y(node.y) + 17, number < 0 ? negative : positive);
+  }
+
+  const space = new LabelSpace(width, height, 6);
+  ctx.font = '600 21px "IBM Plex Sans Thai", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  for (const label of labels.sort((a, b) => b.priority - a.priority)) {
+    const width = ctx.measureText(label.value).width + 8;
+    const left = label.x - width / 2, top = label.y - 13;
+    if (!space.place({ left, top, width, height: 26 })) continue;
+    ctx.fillStyle = '#fffffff2';
+    ctx.fillRect(left, top, width, 26);
+    ctx.fillStyle = label.color;
+    ctx.fillText(label.value, label.x, label.y);
   }
 }
 

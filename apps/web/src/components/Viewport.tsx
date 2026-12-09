@@ -4,17 +4,18 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js';
 import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js';
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
-import { CSS2DObject, CSS2DRenderer } from 'three/examples/jsm/renderers/CSS2DRenderer.js';
 import { foundationLoads, memberEnds, memberExtreme, memberStations, memberStress, type ForceKey, type LoadResult, type Model, type Stations, type Status } from '@udomstr/solver';
 import { slabLoadForCase } from '../lib/appliedLoads';
 import { fmt } from '../lib/format';
 import { UNIT_SYS, unitOf, type UnitSys } from '../lib/units';
 import { heat, hex } from '../lib/colormap';
+import { LabelSpace } from '../lib/labelSpace';
 
 export type Display = 'none' | 'deformed' | 'beam-deflection' | 'stress' | 'design' | ForceKey;
 export type ReactionView = { component: number; mode: 'color' | 'bars' };
 export const REACTION_COMPONENTS = ['FX', 'FY', 'FZ', 'MX', 'MY', 'MZ'] as const;
 export type ViewPreset = '3d' | 'top' | 'front' | 'side';
+export type LabelDensity = 'auto' | 'selection' | 'off';
 export interface Legend { min: number; max: number; key: ForceKey | 'stress' | 'design' | 'defl' }
 export interface ViewOpts { extrude: boolean; shrink: boolean; grid: boolean; stories: boolean; axes: boolean; slabs: boolean; memberLabels?: boolean; slabLoadPaths?: boolean; forceValues?: boolean }
 export const defaultViewOpts: ViewOpts = { extrude: false, shrink: false, grid: true, stories: true, axes: true, slabs: true, memberLabels: true, slabLoadPaths: true, forceValues: true };
@@ -33,6 +34,7 @@ export interface ViewportProps {
   display: Display;
   scale?: number;
   selected?: string[];
+  labelDensity?: LabelDensity;
   onSelect?: (id: string | null, additive: boolean) => void;
   view?: ViewPreset;
   viewNonce?: number;
@@ -77,9 +79,38 @@ function textSprite(text: string, color: string) {
   return s;
 }
 
+const labelStyle: Record<string, { priority: number; offset: number; reference?: boolean; selected?: boolean }> = {
+  memtag: { priority: 100, offset: -18, selected: true },
+  'force-value-tag': { priority: 65, offset: 10 },
+  'joint-reaction-tag': { priority: 65, offset: 12 },
+  'applied-load-tag': { priority: 65, offset: 12 },
+  gridtag: { priority: 52, offset: 0, reference: true },
+  storytag: { priority: 50, offset: 0, reference: true },
+  'plan-slab-tag': { priority: 35, offset: 0 },
+  'member-id-tag': { priority: 30, offset: -10 },
+  'plan-dimension': { priority: 28, offset: 0, reference: true },
+};
+
+class ViewLabel extends THREE.Object3D {
+  size?: { width: number; height: number };
+
+  constructor(readonly element: HTMLDivElement, readonly style: typeof labelStyle[string], readonly boost: number) {
+    super();
+  }
+}
+
 class Ctl {
   renderer: THREE.WebGLRenderer;
-  labels: CSS2DRenderer;
+  labels = document.createElement('div');
+  labelCamera = new THREE.Matrix4();
+  labelProjection = new THREE.Matrix4();
+  labelsDirty = true;
+  labelFontChanged = () => {
+    this.labelsDirty = true;
+    for (const group of [this.stat, this.dyn]) {
+      for (const item of group.children) if (item instanceof ViewLabel) item.size = undefined;
+    }
+  };
   scene = new THREE.Scene();
   camera = new THREE.PerspectiveCamera(34, 1, 0.05, 5000);
   controls: OrbitControls;
@@ -111,9 +142,9 @@ class Ctl {
     this.renderer.autoClear = false;
     host.appendChild(this.renderer.domElement);
     this.renderer.domElement.style.display = 'block';
-    this.labels = new CSS2DRenderer();
-    Object.assign(this.labels.domElement.style, { position: 'absolute', inset: '0', pointerEvents: 'none' });
-    host.appendChild(this.labels.domElement);
+    this.labels.className = 'viewport-labels';
+    host.appendChild(this.labels);
+    document.fonts.addEventListener('loadingdone', this.labelFontChanged);
     this.camera.up.set(0, 0, 1);
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = true;
@@ -267,7 +298,7 @@ class Ctl {
     this.renderer.setSize(this.w, this.h, false);
     this.renderer.domElement.style.width = '100%';
     this.renderer.domElement.style.height = '100%';
-    this.labels.setSize(this.w, this.h);
+    this.labelsDirty = true;
     this.camera.aspect = this.w / this.h;
     this.camera.updateProjectionMatrix();
     for (const m of this.mats) m.resolution.set(this.w, this.h);
@@ -289,13 +320,14 @@ class Ctl {
   }
 
   clear(group: THREE.Group) {
+    this.labelsDirty = true;
     group.traverse((o) => {
       const any = o as THREE.Mesh;
       any.geometry?.dispose?.();
       const mat = any.material as THREE.Material | THREE.Material[] | undefined;
       if (Array.isArray(mat)) mat.forEach((x) => x.dispose());
       else mat?.dispose?.();
-      if (o instanceof CSS2DObject) o.element.remove();
+      if (o instanceof ViewLabel) o.element.remove();
     });
     group.clear();
   }
@@ -319,6 +351,7 @@ class Ctl {
   update(props: ViewportProps) {
     const prev = this.props;
     this.props = props;
+    if (props.labelDensity !== prev?.labelDensity || props.opts?.axes !== prev?.opts?.axes) this.labelsDirty = true;
     this.controls.enableRotate = props.clipZ == null;
     const theme = props.theme ?? 'light';
     if (theme !== this.theme || !prev) {
@@ -453,13 +486,52 @@ class Ctl {
     }
   }
 
-  tag(text: string, x: number, y: number, z: number, cls = 'gridtag') {
+  tag(text: string, x: number, y: number, z: number, cls = 'gridtag', boost = 0) {
     const el = document.createElement('div');
     el.className = cls;
     el.textContent = text;
-    const o = new CSS2DObject(el);
+    el.style.visibility = 'hidden';
+    this.labels.appendChild(el);
+    const o = new ViewLabel(el, labelStyle[cls.split(' ')[0]], boost);
     o.position.set(x, y, z);
     return o;
+  }
+
+  drawLabels() {
+    if (!this.labelsDirty && this.labelCamera.equals(this.camera.matrixWorld) && this.labelProjection.equals(this.camera.projectionMatrix)) return;
+    this.labelsDirty = false;
+    this.labelCamera.copy(this.camera.matrixWorld);
+    this.labelProjection.copy(this.camera.projectionMatrix);
+    const density = this.props?.labelDensity ?? 'auto';
+    const space = new LabelSpace(this.w, this.h);
+    if (!this.props?.hero && (this.props?.opts ?? defaultViewOpts).axes) {
+      space.place({ left: 12, top: this.h - 100, width: 88, height: 88 });
+    }
+    const projected = new THREE.Vector3();
+    const candidates = [...this.stat.children, ...this.dyn.children].filter((item): item is ViewLabel => item instanceof ViewLabel);
+    candidates.sort((a, b) => b.style.priority + b.boost - a.style.priority - a.boost);
+
+    // Read label sizes together before moving them. Labels stay measurable while hidden.
+    for (const label of candidates) label.size ??= { width: label.element.offsetWidth, height: label.element.offsetHeight };
+    for (const label of candidates) {
+      const { element, style, boost, size } = label;
+      const selected = style.selected || boost >= 50;
+      let shown = false;
+      if (size && (style.reference || density === 'auto' || (density === 'selection' && selected))) {
+        projected.copy(label.position).project(this.camera);
+        if (projected.z >= -1 && projected.z <= 1) {
+          const left = (projected.x + 1) * this.w / 2 - size.width / 2;
+          const top = (1 - projected.y) * this.h / 2 - size.height / 2;
+          const offsets = selected ? [style.offset, -style.offset] : [style.offset];
+          const offset = offsets.find((dy) => space.place({ left, top: top + dy, ...size }));
+          if (offset !== undefined) {
+            element.style.transform = `translate(${left}px, ${top + offset}px)`;
+            shown = true;
+          }
+        }
+      }
+      element.style.visibility = shown ? 'visible' : 'hidden';
+    }
   }
 
   buildDynamic(opts: ViewOpts) {
@@ -769,7 +841,7 @@ class Ctl {
       const units = this.props.units ?? 'kN';
       const showValues = opts.forceValues && !this.props.hero;
       const visibleMembers = model.members.filter((m) => this.visible(m));
-      const showAllValues = visibleMembers.length <= 150 && (planZ != null || visibleMembers.length <= 60);
+      const showAllValues = planZ != null || visibleMembers.length <= 60;
 
       const k = (this.size * 0.12 * scale) / (gmax || 1);
       const tri: number[] = [], tcol: number[] = [], edge: number[] = [], ecol: number[] = [];
@@ -794,7 +866,8 @@ class Ctl {
         if (showValues && vals.length && (showAllValues || selected.has(m.id))) {
           const peak = vals.reduce((best, value, i) => Math.abs(value) > Math.abs(vals[best]) ? i : best, 0);
           const [x, y, z] = pointOnly ? [nb.x, nb.y, planZ] : Q(peak);
-          const label = this.tag(`${key} ${fmt(vals[peak] * UNIT_SYS[units].f, UNIT_SYS[units].d)} ${unitOf(units, key)}`, x, y, z!, 'force-value-tag');
+          const magnitude = gmax ? 14 * Math.abs(vals[peak]) / gmax : 0;
+          const label = this.tag(`${key} ${fmt(vals[peak] * UNIT_SYS[units].f, UNIT_SYS[units].d)} ${unitOf(units, key)}`, x, y, z!, 'force-value-tag', selected.has(m.id) ? 50 : magnitude);
           label.element.title = `${m.id} · x = ${fmt(st.s[peak], 2)} m`;
           this.dyn.add(label);
         }
@@ -838,10 +911,11 @@ class Ctl {
             : [x, y, z + offset];
         };
         for (let i = 1; i < values.length; i++) { pos.push(...coord(i - 1), ...coord(i)); col.push(...color, ...color); }
-        if (!values.length || (beams.length > 85 && !selected.has(member.id))) continue;
+        if (!values.length || (planZ == null && beams.length > 85 && !selected.has(member.id))) continue;
         const index = values.reduce((best, value, i) => Math.abs(value) > Math.abs(values[best]) ? i : best, 0);
         const [x, y, z] = coord(index);
-        this.dyn.add(this.tag(`Δz ${fmt(values[index] * 1000)} mm`, x, y, z, 'force-value-tag beam-deflection-tag'));
+        const magnitude = max ? 14 * Math.abs(values[index]) / max : 0;
+        this.dyn.add(this.tag(`Δz ${fmt(values[index] * 1000)} mm`, x, y, z, 'force-value-tag beam-deflection-tag', selected.has(member.id) ? 50 : magnitude));
       }
       if (pos.length) this.dyn.add(this.lines(pos, col, 2.8));
       this.props.onLegend?.({ min: 0, max: max * 1000, key: 'defl' });
@@ -889,8 +963,9 @@ class Ctl {
         pos.push(node.x, node.y, node.z, x, y, z);
         const color = hex(value < 0 ? P.neg : P.pos);
         col.push(...color, ...color);
-        if (values.length <= 60 || this.props.selectedNodes?.includes(node.id))
-          this.dyn.add(this.tag(`U${displacement} ${fmt(value * 1000)} mm`, x, y, clipZ ?? z, 'force-value-tag displacement-tag'));
+        const picked = this.props.selectedNodes?.includes(node.id);
+        if (values.length <= 60 || picked)
+          this.dyn.add(this.tag(`U${displacement} ${fmt(value * 1000)} mm`, x, y, clipZ ?? z, 'force-value-tag displacement-tag', picked ? 50 : max ? 14 * Math.abs(value) / max : 0));
       }
       if (max) this.dyn.add(this.lines(pos, col, 2));
     }
@@ -950,7 +1025,7 @@ class Ctl {
         const unit = load.dir === 'T' ? 'kN·m/m' : 'kN/m';
         const description = indexes.length > 1 ? `${indexes.length} รายการ`
           : `${load.dir} ${fmt(load.w)}${load.w2 != null && load.w2 !== load.w ? `→${fmt(load.w2)}` : ''} ${unit}`;
-        this.dyn.add(this.tag(`${appliedCase} · ${description}`, x, y, clipZ ?? z, 'applied-load-tag'));
+        this.dyn.add(this.tag(`${appliedCase} · ${description}`, x, y, clipZ ?? z, 'applied-load-tag', selected.has(member.id) ? 50 : 0));
       }
       if (positions.length) this.dyn.add(this.lines(positions, colors, 4));
     }
@@ -999,7 +1074,7 @@ class Ctl {
       for (const { node, value } of entries) {
         const ratio = maximum ? Math.abs(value) / maximum : 0;
         const unit = reactionView.component < 3 ? units.F : units.M;
-        const label = this.tag(`${REACTION_COMPONENTS[reactionView.component]} ${fmt(value * units.f, units.d)} ${unit}`, node.x, node.y, node.z, 'joint-reaction-tag');
+        const label = this.tag(`${REACTION_COMPONENTS[reactionView.component]} ${fmt(value * units.f, units.d)} ${unit}`, node.x, node.y, node.z, 'joint-reaction-tag', this.props.selectedNodes?.includes(node.id) ? 50 : 14 * ratio);
         const color = value < 0 ? P.neg : P.pos;
         label.element.style.setProperty('--reaction-color', color);
         if (reactionView.mode === 'bars') {
@@ -1018,12 +1093,12 @@ class Ctl {
     if (display === 'design' && this.props.ratios) {
       const members = model.members.filter((member) => this.visible(member) && this.props.ratios!.has(member.id));
       for (const member of members) {
-        if (members.length > 90 && !selected.has(member.id)) continue;
+        if (this.props.clipZ == null && members.length > 90 && !selected.has(member.id) && this.props.designStatuses?.get(member.id) === 'ok') continue;
         const a = nodes.get(member.i)!, b = nodes.get(member.j)!;
         const ratio = this.props.ratios.get(member.id)!;
         const status = this.props.designStatuses?.get(member.id) ?? 'warn';
         this.dyn.add(this.tag(`D/C ${fmt(ratio, 2)}`, (a.x + b.x) / 2, (a.y + b.y) / 2, this.props.clipZ ?? (a.z + b.z) / 2,
-          `force-value-tag design-value-tag design-value-tag--${status}`));
+          `force-value-tag design-value-tag design-value-tag--${status}`, selected.has(member.id) ? 50 : status === 'fail' ? 20 : status === 'warn' ? 10 : 0));
       }
     }
 
@@ -1077,7 +1152,7 @@ class Ctl {
     r.setScissorTest(false);
     r.clear();
     r.render(this.scene, this.camera);
-    this.labels.render(this.scene, this.camera);
+    this.drawLabels();
     if (!this.props?.hero && (this.props?.opts ?? defaultViewOpts).axes) {
       const s = 96;
       const dir = new THREE.Vector3().subVectors(this.camera.position, this.controls.target).normalize().multiplyScalar(4);
@@ -1100,7 +1175,8 @@ class Ctl {
     this.controls.dispose();
     this.renderer.dispose();
     this.renderer.domElement.remove();
-    this.labels.domElement.remove();
+    document.fonts.removeEventListener('loadingdone', this.labelFontChanged);
+    this.labels.remove();
   }
 }
 

@@ -6,11 +6,11 @@ export default function FloatWin({ title, onClose, children, width = 420, x = 80
   const [pos, setPos] = useState({ x, y });
   const drag = useRef<{ dx: number; dy: number } | null>(null);
   return (
-    <section className="floatwin fadein" role="dialog" aria-label={title} style={{ left: pos.x, top: `max(var(--workspace-controls-height, 0px), ${pos.y}px)`, width }}>
+    <section className="floatwin fadein" role="dialog" aria-label={title} style={{ left: `clamp(8px, ${pos.x}px, calc(100vw - ${width}px - 8px))`, top: `max(calc(var(--workspace-controls-height, 0px) + var(--view-switch-height, 0px)), ${pos.y}px)`, width }}>
       <header className="floatwin-title"
         onPointerDown={(e) => {
-          const top = e.currentTarget.parentElement?.offsetTop ?? pos.y;
-          drag.current = { dx: e.clientX - pos.x, dy: e.clientY - top };
+          const panel = e.currentTarget.parentElement;
+          drag.current = { dx: e.clientX - (panel?.offsetLeft ?? pos.x), dy: e.clientY - (panel?.offsetTop ?? pos.y) };
           e.currentTarget.setPointerCapture(e.pointerId);
         }}
         onPointerMove={(e) => { if (drag.current) setPos({ x: Math.max(0, Math.min(window.innerWidth - 120, e.clientX - drag.current.dx)), y: Math.max(0, Math.min(window.innerHeight - 40, e.clientY - drag.current.dy)) }); }}
