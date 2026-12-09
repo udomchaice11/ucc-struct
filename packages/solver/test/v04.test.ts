@@ -223,3 +223,31 @@ describe('PT tendon profile', () => {
     expect(result.warnings).toHaveLength(1);
   });
 });
+
+describe('PT tendon force transfer to the frame', () => {
+  it('preserves zero net force and moment, and produces forces in columns', () => {
+    const base = generateBuilding({ ...defaultBuilding, slab: { ...defaultBuilding.slab, type: 'post-tensioned', t: 0.24 } });
+    const panel = base.meta!.slabs![0];
+    const { model, warnings } = applyOps(base, [{ op: 'ptLayout', slab: panel.id, layout: {
+      system: 'band-beam', bandBeam: { width: 1, depth: 0.35 }, applyFrameLoads: true,
+      x: { layout: 'banded', tendons: 5, force: 100, profile: [{ station: 0, height: 0.18 }, { station: 0.4, height: 0.07 }, { station: 1, height: 0.16 }] },
+      y: { layout: 'uniform', tendons: 3, force: 90, profile: [{ station: 0, height: 0.16 }, { station: 0.55, height: 0.05 }, { station: 1, height: 0.18 }] },
+    } }]);
+    expect(warnings).toEqual([]);
+    const loads = model.nodalLoads.filter((load) => load.ptPanel === panel.id);
+    expect(loads).toHaveLength(4);
+    const sum = [0, 0, 0, 0, 0, 0];
+    for (const load of loads) {
+      const node = model.nodes.find((item) => item.id === load.node)!;
+      const [fx, fy, fz, mx, my, mz] = load.F;
+      const wrench = [fx, fy, fz, mx + node.y * fz - node.z * fy,
+        my + node.z * fx - node.x * fz, mz + node.x * fy - node.y * fx];
+      wrench.forEach((value, index) => { sum[index] += value; });
+    }
+    sum.forEach((value) => expect(value).toBeCloseTo(0, 7));
+    const result = analyze(model).cases.PT;
+    expect(result).toBeDefined();
+    const columns = model.members.filter((member) => member.kind === 'column');
+    expect(columns.some((column) => [...result.end[column.id]].some((value) => Math.abs(value) > 0.01))).toBe(true);
+  });
+});

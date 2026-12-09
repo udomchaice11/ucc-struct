@@ -844,7 +844,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
       </FloatWin>}
       {forms.includes('ptLayout') && (full.meta?.slabs ?? []).filter((panel) => panel.id === ptTarget && panel.type === 'post-tensioned').map((panel) =>
         <FloatWin key={panel.id} title={`ผังพื้น PT · ${panel.id}`} onClose={() => closeForm('ptLayout')} x={90} y={108} width={480}>
-          <PtLayoutForm panel={panel} onApply={(layout) => { addOp({ op: 'ptLayout', slab: panel.id, layout }); closeForm('ptLayout'); }} />
+          <PtLayoutForm model={full} panel={panel} onApply={(layout) => { addOp({ op: 'ptLayout', slab: panel.id, layout }); closeForm('ptLayout'); }} />
         </FloatWin>
       )}
       {forms.includes('roof') && <FloatWin title="โครงหลังคาจั่ว" onClose={() => closeForm('roof')} x={130} y={108} width={470}>

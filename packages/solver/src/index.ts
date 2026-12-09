@@ -1,3 +1,4 @@
+export { panelPtLoads, PT_CASE } from './ptLoads';
 export { validPtProfile } from './ptProfile';
 export * from './types';
 export { analyze, combine, ModelError } from './analyze';

@@ -72,7 +72,7 @@ Create application › Upload your static files › ลาก `index.html` ก�
 ### Mass Source และผังพื้น PT
 
 - **Define → Mass Source** เลือกสัดส่วนโหลดแนวดิ่งที่ใช้เป็นน้ำหนักแผ่นดินไหว โปรแกรมแสดงน้ำหนักรายชั้นแยกตาม Load Case และสร้างแรง EX/EY ใหม่เมื่อแก้โมเดล ใช้เฉพาะโหลดแนวดิ่ง Global Z และน้ำหนักตัวเองจาก Load Case ที่เลือก
-- **Define → ระบบพื้นและพื้นรายช่อง → ผัง PT** บันทึกระบบ flat plate, flat slab หรือ band beam ขนาด drop panel/column capital และผังลวดแบบ banded หรือ uniform แยกแนว X/Y ค่านี้เป็นข้อมูลประกอบแผนผัง ยังไม่สร้าง shell stiffness, แรงลวด หรือผลออกแบบ punching shear
+- **Define → ระบบพื้นและพื้นรายช่อง → ผัง PT** บันทึกระบบ flat plate, flat slab หรือ band beam ขนาด drop panel/column capital และผังลวดแบบ banded หรือ uniform แยกแนว X/Y กำหนด Profile ตามช่วงและเปิดถ่ายแรงสมมูลเข้าโครงคาน–เสาได้เฉพาะแผงที่มีคานและเสารองรับครบ ดูผลจาก Load Case PT หลัง Run 3D การถ่ายแรงแบบนี้แบ่งแรงไปยังคานคู่ขนานข้างละเท่ากันและไม่สร้าง shell stiffness หรือผลออกแบบ punching shear
 - **Analyze → Check Model** ตรวจรหัสซ้ำ จุดปลาย หน้าตัด วัสดุ และการกำหนด diaphragm ซ้ำ ก่อนส่งโมเดลไปวิเคราะห์
 
 ### ยังไม่มี

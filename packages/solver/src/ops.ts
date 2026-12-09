@@ -1,5 +1,6 @@
 import { memberAxes, memberEnds } from './frame';
 import { rectSection, sectionName } from './generate';
+import { applyPtFrameLoads } from './ptLoads';
 import { validPtProfile } from './ptProfile';
 import { applyMassSource } from './massSource';
 import { panelEdgeLoads } from './slabs';
@@ -286,6 +287,10 @@ export function applyOps(base: Model, ops: Op[]): { model: Model; warnings: stri
         break;
       }
       case 'loadCombo': {
+        if (Object.hasOwn(o.value.factors, 'PT') && !m.cases.some((item) => item.id === 'PT')
+          && (m.meta?.slabs ?? []).some((panel) => panel.type === 'post-tensioned' && panel.pt?.applyFrameLoads)) {
+          m.cases.push({ id: 'PT', name: 'แรงสมมูลจากลวด PT · โครงคาน–เสา', kind: 'other' });
+        }
         if (Object.keys(o.value.factors).some((id) => !m.cases.some((loadCase) => loadCase.id === id))) {
           warnings.push(`ชุดโหลด ${o.value.id} อ้างถึงกรณีโหลดที่ไม่มี`);
           break;
@@ -509,6 +514,9 @@ export function applyOps(base: Model, ops: Op[]): { model: Model; warnings: stri
     const error = applyMassSource(m, source.factors);
     if (error) warnings.push(error);
   }
+  const ptErrors = applyPtFrameLoads(m);
+  if (m.meta) m.meta = { ...m.meta, ptErrors: ptErrors.length ? ptErrors : undefined };
+  warnings.push(...ptErrors);
   return { model: m, warnings };
 }
 

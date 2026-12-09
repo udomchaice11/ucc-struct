@@ -1,7 +1,7 @@
 import type { Model } from '@udomstr/solver';
 
 export function checkModel(model: Model): string[] {
-  const errors: string[] = [];
+  const errors: string[] = [...(model.meta?.ptErrors ?? [])];
   const nodes = new Map(model.nodes.map((node) => [node.id, node]));
   const sections = new Set(model.sections.map((section) => section.id));
   const materials = new Set(model.materials.map((material) => material.id));

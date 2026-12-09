@@ -94,6 +94,7 @@ export interface LoadCase {
 
 export interface NodalLoad {
   generatedSeismic?: boolean;
+  ptPanel?: string;
   case: string;
   node: string;
   /** FX, FY, FZ (kN), MX, MY, MZ (kN·m) in global axes */
@@ -158,6 +159,7 @@ export interface PtTendonLayout {
 }
 
 export interface PtSlabLayout {
+  applyFrameLoads?: boolean;
   system: 'flat-plate' | 'flat-slab' | 'band-beam';
   drop?: { x: number; y: number; depth: number };
   capital?: { x: number; y: number; depth: number };
@@ -192,6 +194,7 @@ export interface SlabPanel {
 }
 
 export interface ModelMeta {
+  ptErrors?: string[];
   mode?: 'building' | 'general' | 'bridge';
   gridX?: { label: string; x: number }[];
   gridY?: { label: string; y: number }[];

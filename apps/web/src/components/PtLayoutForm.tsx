@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { validPtProfile, type PtSlabLayout, type SlabPanel } from '@udomstr/solver';
+import { panelPtLoads, validPtProfile, type Model, type PtSlabLayout, type SlabPanel } from '@udomstr/solver';
+import { fmt } from '../lib/format';
 import TendonProfile from './TendonProfile';
 import { NumField, SelectField, Toggle } from './Fields';
 
@@ -9,7 +10,7 @@ const initial: PtSlabLayout = {
   y: { layout: 'uniform', tendons: 0, force: 0 },
 };
 
-export default function PtLayoutForm({ panel, onApply }: { panel: SlabPanel; onApply: (layout: PtSlabLayout) => void }) {
+export default function PtLayoutForm({ model, panel, onApply }: { model: Model; panel: SlabPanel; onApply: (layout: PtSlabLayout) => void }) {
   const [layout, setLayout] = useState(panel.pt ?? initial);
   const system = layout.system;
   const dimension = { x: 0, y: 0, depth: 0 };
@@ -20,8 +21,9 @@ export default function PtLayoutForm({ panel, onApply }: { panel: SlabPanel; onA
     && (system !== 'band-beam' || !!layout.bandBeam && layout.bandBeam.width > 0 && layout.bandBeam.depth > 0)
     && [layout.x, layout.y].every((axis) => Number.isInteger(axis.tendons) && (axis.tendons === 0 || axis.force > 0)
       && (!axis.profile || validPtProfile(axis.profile, panel.thickness)));
+  const transfer = layout.applyFrameLoads && valid ? panelPtLoads(model, { ...panel, pt: layout }) : null;
   return <>
-    <p className="warn">บันทึกผัง PT และข้อมูลประกอบไว้ในโมเดล ข้อมูลชุดนี้ยังไม่สร้าง shell หรือแรงลวดให้ solver และยังใช้ตัดสิน punching shear หรือเหล็กเสริมไม่ได้</p>
+    <p className="warn">ผัง PT ไม่สร้าง shell หรือหน้าตัดแปรผัน คำนวณแรงสมมูลแบบประมาณได้เฉพาะโครงคาน–เสารอบแผง ผลนี้ยังใช้ตรวจ punching shear หรือออกแบบเหล็กเสริมไม่ได้</p>
     <SelectField label="ระบบพื้น PT" value={system} options={[
       { v: 'flat-plate', l: 'Flat plate' }, { v: 'flat-slab', l: 'Flat slab' }, { v: 'band-beam', l: 'Band beam' },
     ]} onChange={(value) => setLayout({ ...layout, system: value, drop: undefined, capital: undefined, bandBeam: value === 'band-beam' ? { width: 0, depth: 0 } : undefined })} />
@@ -40,6 +42,13 @@ export default function PtLayoutForm({ panel, onApply }: { panel: SlabPanel; onA
       <TendonProfile axis={axis === 'x' ? 'X' : 'Y'} span={axis === 'x' ? panel.x1 - panel.x0 : panel.y1 - panel.y0} thickness={panel.thickness}
         profile={layout[axis].profile} onChange={(profile) => setLayout({ ...layout, [axis]: { ...layout[axis], profile } })} />
     </fieldset>)}
-    <button className="btn btn-primary" disabled={!valid} onClick={() => onApply(layout)}>บันทึกผัง PT</button>
+    <Toggle label="ส่งแรงสมมูลจากลวดเข้าจุดต่อคาน–เสา (Load Case PT)" checked={!!layout.applyFrameLoads}
+      onChange={(applyFrameLoads) => setLayout({ ...layout, applyFrameLoads })} />
+    {layout.applyFrameLoads && <p className="dim">ใช้แรงประสิทธิผลคงที่และช่วงลวดเส้นตรง แบ่งแรงไปยังคานขอบคู่ขนานข้างละเท่ากัน รัน 3D แล้วเลือก PT เพื่อดูแรงในเสา หากต้องการใช้ในชุดโหลด ให้กำหนดชุดโหลดและตัวคูณเอง</p>}
+    {transfer?.error && <p className="err" role="alert">{transfer.error}</p>}
+    {!!transfer?.loads.length && <table className="table"><thead><tr><th>จุดต่อเสา</th><th>FX (kN)</th><th>FY (kN)</th><th>FZ (kN)</th><th>MX (kN·m)</th><th>MY (kN·m)</th></tr></thead>
+      <tbody>{transfer.loads.map((load) => <tr key={load.node}><td>{load.node}</td>{load.F.slice(0, 5).map((value, i) => <td key={i}>{fmt(value)}</td>)}</tr>)}</tbody>
+    </table>}
+    <button className="btn btn-primary" disabled={!valid || !!transfer?.error} onClick={() => onApply(layout)}>บันทึกผัง PT</button>
   </>;
 }
