@@ -11,6 +11,8 @@ import { UNIT_SYS, unitOf, type UnitSys } from '../lib/units';
 import { heat, hex, ratioColor } from '../lib/colormap';
 
 export type Display = 'none' | 'deformed' | 'stress' | 'design' | ForceKey;
+export type ReactionView = { component: number; mode: 'color' | 'bars' };
+export const REACTION_COMPONENTS = ['FX', 'FY', 'FZ', 'MX', 'MY', 'MZ'] as const;
 export type ViewPreset = '3d' | 'top' | 'front' | 'side';
 export interface Legend { min: number; max: number; key: ForceKey | 'stress' | 'design' | 'defl' }
 export interface ViewOpts { extrude: boolean; shrink: boolean; grid: boolean; stories: boolean; axes: boolean; slabs: boolean; memberLabels?: boolean; slabLoadPaths?: boolean; forceValues?: boolean }
@@ -20,6 +22,7 @@ export interface ViewportProps {
   model: Model;
   result: LoadResult | null;
   units?: UnitSys;
+  reactionView?: ReactionView;
   display: Display;
   scale?: number;
   selected?: string[];
@@ -335,9 +338,11 @@ class Ctl {
     if (this.stationKey !== result) {
       this.stationKey = result;
       this.stations.clear();
-      if (result) for (const m of model.members) this.stations.set(m.id, memberStations(model, result, m.id, 15, true));
+      if (result) for (const m of model.members) {
+        if (result.end[m.id] && result.local[m.id]) this.stations.set(m.id, memberStations(model, result, m.id, 15, true));
+      }
     }
-    const sig = [model, result, props.display, props.scale, (props.selected ?? []).join('|'), props.focusZ, opts.extrude, opts.shrink, opts.slabs, opts.memberLabels, opts.slabLoadPaths, opts.forceValues, props.units, theme, props.ratios, props.colors, props.clipZ, (props.drawStart ?? []).join(','), (props.selectedNodes ?? []).join('|')];
+    const sig = [model, result, props.display, props.scale, (props.selected ?? []).join('|'), props.focusZ, opts.extrude, opts.shrink, opts.slabs, opts.memberLabels, opts.slabLoadPaths, opts.forceValues, props.units, props.reactionView, theme, props.ratios, props.colors, props.clipZ, (props.drawStart ?? []).join(','), (props.selectedNodes ?? []).join('|')];
     if (this.lastSig && sig.every((v, i) => v === this.lastSig![i])) return;
     this.lastSig = sig;
     this.buildDynamic(opts);
@@ -778,6 +783,35 @@ class Ctl {
       if (edge.length) this.dyn.add(this.lines(edge, ecol, 1.4, 0.9));
     }
 
+    const reactionView = this.props.reactionView;
+    if (result && reactionView) {
+      const units = UNIT_SYS[this.props.units ?? 'kN'];
+      const level = this.props.clipZ;
+      const entries = model.nodes.flatMap((node) => {
+        if (level != null && Math.abs(node.z - level) > 1e-6) return [];
+        const value = result.reactions[node.id]?.[reactionView.component];
+        return value == null ? [] : [{ node, value }];
+      });
+      const maximum = entries.reduce((max, entry) => Math.max(max, Math.abs(entry.value)), 0);
+      for (const { node, value } of entries) {
+        const ratio = maximum ? Math.abs(value) / maximum : 0;
+        const unit = reactionView.component < 3 ? units.F : units.M;
+        const label = this.tag(`${REACTION_COMPONENTS[reactionView.component]} ${fmt(value * units.f, units.d)} ${unit}`, node.x, node.y, node.z, 'joint-reaction-tag');
+        const color = value < 0 ? P.neg : P.pos;
+        label.element.style.setProperty('--reaction-color', color);
+        if (reactionView.mode === 'bars') {
+          const bar = document.createElement('span');
+          bar.className = 'joint-reaction-bar';
+          bar.style.width = `${Math.round(ratio * 64)}px`;
+          bar.dataset.negative = String(value < 0);
+          label.element.append(bar);
+        } else {
+          label.element.style.background = `color-mix(in srgb, ${color} ${Math.round(ratio * 64 + 12)}%, var(--panel-solid))`;
+        }
+        this.dyn.add(label);
+      }
+    }
+
     if (this.props.drawStart) {
       const [x, y, z] = this.props.drawStart;
       const g = new THREE.BufferGeometry();
@@ -788,7 +822,7 @@ class Ctl {
     for (const group of model.designGroups ?? []) {
       for (const id of group.members) marks.set(id, group.name);
     }
-    const memberLabel = (id: string) => marks.has(id) ? `${marks.get(id)} · ${id}` : id;
+    const memberLabel = (member: Model['members'][number]) => member.name ?? marks.get(member.id) ?? member.id;
     const planZ = this.props.clipZ;
     if (opts.memberLabels && planZ != null && !this.props.hero) {
       for (const m of model.members) {
@@ -798,7 +832,7 @@ class Ctl {
         const atLevel = m.kind === 'column'
           ? Math.abs(Math.max(a.z, b.z) - planZ) < 1e-6
           : Math.abs(a.z - planZ) < 1e-6 && Math.abs(b.z - planZ) < 1e-6;
-        if (atLevel) this.dyn.add(this.tag(memberLabel(m.id), (a.x + b.x) / 2, (a.y + b.y) / 2, planZ, 'member-id-tag'));
+        if (atLevel) this.dyn.add(this.tag(memberLabel(m), (a.x + b.x) / 2, (a.y + b.y) / 2, planZ, 'member-id-tag'));
       }
     }
     for (const id of selected) {
@@ -809,7 +843,7 @@ class Ctl {
       const c = hex(P.sel);
       this.dyn.add(this.lines([a.x, a.y, a.z, b.x, b.y, b.z], [...c, ...c], 5));
       this.dyn.add(this.lines([a.x, a.y, a.z, b.x, b.y, b.z], [...c, ...c], 12, 0.22));
-      if (selected.size <= 3) this.dyn.add(this.tag(memberLabel(m.id), (a.x + b.x) / 2, (a.y + b.y) / 2, planZ ?? (a.z + b.z) / 2, 'memtag'));
+      if (selected.size <= 3) this.dyn.add(this.tag(memberLabel(m), (a.x + b.x) / 2, (a.y + b.y) / 2, planZ ?? (a.z + b.z) / 2, 'memtag'));
     }
     const sn = this.props.selectedNodes ?? [];
     if (sn.length) {

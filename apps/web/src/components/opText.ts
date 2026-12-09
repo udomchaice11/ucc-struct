@@ -13,6 +13,9 @@ export function supportName(f: readonly boolean[]): string {
 /** One-line Thai description of a model edit. */
 export function opText(o: Op): string {
   switch (o.op) {
+    case 'memberName': return `ตั้งชื่อ ${o.member} เป็น ${o.name || 'ชื่อเดิม'}`;
+    case 'loadCase': return `กำหนดกรณีโหลด ${o.value.id}`;
+    case 'loadCombo': return `กำหนดชุดโหลด ${o.value.id}`;
     case 'divide': return `แบ่ง ${o.members.length} ชิ้นเป็น ${o.n} ส่วน: ${o.members.slice(0, 4).join(', ')}${o.members.length > 4 ? ' …' : ''}`;
     case 'merge': return `รวม ${o.a} + ${o.b}`;
     case 'release': return `${o.on ? 'ปลด' : 'ยกเลิกปลด'} ${o.dofs.join('/')} ปลาย ${o.end === 'both' ? 'i และ j' : o.end} · ${o.members.length} ชิ้น`;

@@ -221,3 +221,7 @@ button.chip { cursor: pointer; height: 32px; }
 @media (max-width: 1000px) { .sidepanel { width: 270px; } }
 
 .force-value-tag { padding: 1px 4px; border: 1px solid var(--line2); border-radius: 4px; color: var(--ink); background: var(--panel-solid); font: 500 10px var(--mono); white-space: nowrap; transform: translateY(10px); pointer-events: none; }
+
+.joint-reaction-tag { padding: 2px 4px; border: 1px solid var(--reaction-color); border-radius: 4px; color: var(--ink); background: var(--panel-solid); font: 500 10px var(--mono); white-space: nowrap; }
+.joint-reaction-bar { display: block; height: 4px; margin: 2px auto 0 50%; background: var(--reaction-color); }
+.joint-reaction-bar[data-negative='true'] { transform: translateX(-100%); }

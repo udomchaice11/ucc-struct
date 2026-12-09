@@ -1,12 +1,15 @@
 import { memberAxes, memberEnds } from './frame';
 import { rectSection, sectionName } from './generate';
 import { panelEdgeLoads } from './slabs';
-import type { Fix6, Group, LoadCase, MemberDef, MemberLoad, Model, NodeDef, SlabPanel } from './types';
+import type { Combo, Fix6, Group, LoadCase, MemberDef, MemberLoad, Model, NodeDef, SlabPanel } from './types';
 
 export type ReleaseDof = 'T' | 'M2' | 'M3';
 
 /** Model edits applied on top of a generated model (stored with the project). */
 export type Op =
+  | { op: 'memberName'; member: string; name: string }
+  | { op: 'loadCase'; value: LoadCase }
+  | { op: 'loadCombo'; value: Combo }
   | { op: 'divide'; members: string[]; n: number }
   | { op: 'merge'; a: string; b: string }
   | { op: 'release'; members: string[]; end: 'i' | 'j' | 'both'; dofs: ReleaseDof[]; on: boolean }
@@ -257,6 +260,24 @@ export function applyOps(base: Model, ops: Op[]): { model: Model; warnings: stri
       case 'upturn':
         for (const id of o.members) { const mem = m.members.find((x) => x.id === id); if (mem) mem.upturn = o.on; }
         break;
+      case 'memberName': {
+        const member = m.members.find((item) => item.id === o.member);
+        if (member) member.name = o.name.trim() || undefined;
+        else warnings.push(`ไม่พบชิ้นส่วน ${o.member}`);
+        break;
+      }
+      case 'loadCase': {
+        m.cases = [...m.cases.filter((item) => item.id !== o.value.id), { ...o.value }];
+        break;
+      }
+      case 'loadCombo': {
+        if (Object.keys(o.value.factors).some((id) => !m.cases.some((loadCase) => loadCase.id === id))) {
+          warnings.push(`ชุดโหลด ${o.value.id} อ้างถึงกรณีโหลดที่ไม่มี`);
+          break;
+        }
+        m.combos = [...m.combos.filter((item) => item.id !== o.value.id), { ...o.value, factors: { ...o.value.factors } }];
+        break;
+      }
       case 'group': {
         m.groups = m.groups ?? [];
         const g = m.groups.find((x) => x.name === o.name);
@@ -464,6 +485,8 @@ export function floorModel(full: Model, z: number): Model {
   const colNodes = new Set(full.members.filter((x) => x.kind === 'column').flatMap((c) => [c.i, c.j]).filter((id) => used.has(id)));
   const ids = new Set(beams.map((b) => b.id));
   const story = full.meta?.stories?.find((s) => Math.abs(s.z - z) < TOL)?.name ?? `z=${z}`;
+  const cases = full.cases.filter((c) => c.kind === 'dead' || c.kind === 'superdead' || c.kind === 'live');
+  const caseIds = new Set(cases.map((c) => c.id));
   return {
     ...full,
     name: `${full.name} · พื้นชั้น ${story}`,
@@ -473,8 +496,8 @@ export function floorModel(full: Model, z: number): Model {
     nodalLoads: [],
     memberLoads: full.memberLoads.filter((l) => ids.has(l.member)),
     diaphragms: [],
-    cases: full.cases.filter((c) => c.kind === 'dead' || c.kind === 'superdead' || c.kind === 'live'),
-    combos: full.combos.filter((c) => Object.keys(c.factors).every((k) => ['DL', 'SDL', 'LL'].includes(k))),
+    cases,
+    combos: full.combos.filter((c) => Object.keys(c.factors).every((k) => caseIds.has(k))),
     analysis: { dim: 'XY' },
     meta: { ...full.meta, stories: full.meta?.stories?.filter((s) => Math.abs(s.z - z) < TOL) },
   };

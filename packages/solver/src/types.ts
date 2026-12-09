@@ -56,6 +56,7 @@ export interface Release {
 
 export interface MemberDef {
   id: string;
+  name?: string;
   i: string;
   j: string;
   section: string;

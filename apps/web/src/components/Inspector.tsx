@@ -136,7 +136,8 @@ export default function Inspector({ model, result, design, selected, onSelect, u
     <>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}>
         <div>
-          <h2 className="num" style={{ fontSize: 15, fontFamily: 'var(--mono)' }}>{mem.id}</h2>
+          <h2 className="num" style={{ fontSize: 15, fontFamily: 'var(--mono)' }}>{mem.name ?? mem.id}</h2>
+          {mem.name && <span className="dim num">{mem.id} · </span>}
           <span className="mute" style={{ fontSize: 13 }}>{mem.kind === 'column' ? 'เสา' : mem.upturn ? 'คานหงาย' : mem.offset ? `คานลดระดับ ${fmt(-(mem.offset.i?.[2] ?? 0) * 100, 0)} cm` : 'คาน'} · {sec.name} · L = <span className="num">{fmt(st.L, 2)}</span> m{(bd?.mark || cd?.mark) && <> · mark <strong>{bd?.mark ?? cd?.mark}</strong></>}</span>
           {rel && <div style={{ fontSize: 12.5, color: 'var(--warn)' }}>ปลดแรง {rel}</div>}
         </div>
