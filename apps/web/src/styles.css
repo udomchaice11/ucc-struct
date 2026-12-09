@@ -159,6 +159,11 @@ button.chip { cursor: pointer; height: 32px; }
   .report-back { position: absolute; inset: 0; background: #fff; overflow: visible; }
   .page { margin: 0; box-shadow: none; page-break-after: always; width: 210mm; }
   .no-print { display: none !important; }
+  :root:has(.app-shell > .report-back) :is(body, #root) { height: auto; overflow: visible; }
+  .app-shell:has(> .report-back) { position: static; display: block; min-width: 0; }
+  .app-shell:has(> .report-back) > :not(.report-back) { display: none; }
+  .app-shell > .report-back { position: static; }
+  .app-shell > .report-back > .page:last-child { page-break-after: auto; }
 }
 .table.nowrap td, .table.nowrap th { white-space: nowrap; }
 
