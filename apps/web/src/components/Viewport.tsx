@@ -638,6 +638,27 @@ class Ctl {
           ? `Topping ${+(p.topping * 100).toFixed(1)} ซม.`
           : `หนา ${+(p.thickness * 100).toFixed(1)} ซม.`;
         label.element.append(detail);
+        if (p.pt) {
+          detail.textContent += ` · X ${p.pt.x.layout === 'banded' ? 'B' : 'U'} ${p.pt.x.tendons} / Y ${p.pt.y.layout === 'banded' ? 'B' : 'U'} ${p.pt.y.tendons}`;
+          const tendonPos: number[] = [], tendonColors: number[] = [];
+          for (const [axis, tendon] of [['x', p.pt.x], ['y', p.pt.y]] as const) {
+            const strokes = Math.min(7, tendon.tendons);
+            const color = hex(axis === 'x' ? '#9b376e' : '#226697');
+            for (let j = 0; j < strokes; j++) {
+              const f = tendon.layout === 'banded' ? 0.38 + 0.24 * (j + 1) / (strokes + 1) : (j + 1) / (strokes + 1);
+              const zz = p.z + 0.004;
+              if (axis === 'x') {
+                const yy = p.y0 + ly * f;
+                tendonPos.push(x0, yy, zz, x1, yy, zz);
+              } else {
+                const xx = p.x0 + lx * f;
+                tendonPos.push(xx, y0, zz, xx, y1, zz);
+              }
+              tendonColors.push(...color, ...color);
+            }
+          }
+          if (tendonPos.length) this.dyn.add(this.lines(tendonPos, tendonColors, 1, 0.75));
+        }
         this.dyn.add(label);
         if (!opts.slabLoadPaths || cantilever) continue;
         const pathColor = hex(twoWay

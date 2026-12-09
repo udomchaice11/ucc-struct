@@ -305,8 +305,8 @@ export function generateBuilding(raw: BuildingParams): Model {
       storyF.push(Fk);
       const ln = levelNodes(k);
       for (const n of ln) {
-        nodalLoads.push({ case: 'EX', node: n, F: [Fk / ln.length, 0, 0, 0, 0, 0] });
-        nodalLoads.push({ case: 'EY', node: n, F: [0, Fk / ln.length, 0, 0, 0, 0] });
+        nodalLoads.push({ case: 'EX', node: n, generatedSeismic: true, F: [Fk / ln.length, 0, 0, 0, 0, 0] });
+        nodalLoads.push({ case: 'EY', node: n, generatedSeismic: true, F: [0, Fk / ln.length, 0, 0, 0, 0] });
       }
     }
   }

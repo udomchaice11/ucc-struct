@@ -93,6 +93,7 @@ export interface LoadCase {
 }
 
 export interface NodalLoad {
+  generatedSeismic?: boolean;
   case: string;
   node: string;
   /** FX, FY, FZ (kN), MX, MY, MZ (kN·m) in global axes */
@@ -142,6 +143,15 @@ export interface Group {
   members: string[];
 }
 
+export interface PtSlabLayout {
+  system: 'flat-plate' | 'flat-slab' | 'band-beam';
+  drop?: { x: number; y: number; depth: number };
+  capital?: { x: number; y: number; depth: number };
+  bandBeam?: { width: number; depth: number };
+  x: { layout: 'banded' | 'uniform'; tendons: number; force: number };
+  y: { layout: 'banded' | 'uniform'; tendons: number; force: number };
+}
+
 export interface SlabPanel {
   id: string;
   story: string;
@@ -154,6 +164,7 @@ export interface SlabPanel {
   cases?: { dead: string; sdl: string; live: string };
   /** User-assigned downward loads by case, kN/m². */
   extraLoads?: Record<string, number>;
+  pt?: PtSlabLayout;
   /** Superimposed dead load, kN/m² (dead = self-weight + sdl) */
   sdl?: number;
   thickness: number;
@@ -188,7 +199,8 @@ export interface ModelMeta {
     seismic?: {
       method: string; Cs: number; k: number; W: number; V: number; H: number;
       Ss?: number; S1?: number; site?: string; SDS?: number; SD1?: number; Fa?: number; Fv?: number; T?: number; Sa?: number; R?: number; Ie?: number; Cd?: number;
-      levels: { story: string; z: number; W: number; F: number }[];
+      massSource?: Record<string, number>;
+      levels: { story: string; z: number; W: number; F: number; byCase?: Record<string, number> }[];
     };
     combos: string;
   };

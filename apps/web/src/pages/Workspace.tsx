@@ -14,6 +14,8 @@ import { GridStoryForm, SectionsForm } from '../components/Forms';
 import Inspector from '../components/Inspector';
 import LateralResults, { type LateralCaseId } from '../components/LateralResults';
 import LoadDefinitions from '../components/LoadDefinitions';
+import MassSourceForm from '../components/MassSourceForm';
+import PtLayoutForm from '../components/PtLayoutForm';
 import MemberLoads, { type AppliedLoadMode } from '../components/MemberLoads';
 import MenuBar, { type Menu } from '../components/MenuBar';
 import OpDialog, { type DialogKind } from '../components/OpDialog';
@@ -21,6 +23,7 @@ import { AnalysisPanel, BenchPanel, DesignPanel, GroupsPanel, LoadsPanel, Materi
 import Report from '../components/Report';
 import { SlabFields, ptScope } from '../components/SlabFields';
 import { continuousBeamLine } from '../lib/beamPattern';
+import { checkModel } from '../lib/checkModel';
 import { gridNodeCount, MAX_NODES } from '../lib/modelSize';
 import Viewport, { defaultViewOpts, type Display, type Legend, REACTION_COMPONENTS, type ReactionView, type ViewOpts, type ViewPreset } from '../components/Viewport';
 import Wizard from '../components/Wizard';
@@ -35,7 +38,7 @@ import { FORCE_LABEL, fmt } from '../lib/format';
 import type { Theme } from '../lib/theme';
 import { UNIT_SYS, unitOf, type UnitSys } from '../lib/units';
 
-type Form = 'memberLoads' | 'lateral' | 'roof' | 'loadDefinitions' | 'memberName' | 'reactions' | 'model' | 'grid' | 'materials' | 'sections' | 'loads' | 'groups' | 'analysis' | 'design' | 'bench' | 'modules' | 'shortcuts' | 'about' | 'plans' | 'checks' | 'ai' | 'slabs' | 'start';
+type Form = 'modelCheck' | 'massSource' | 'ptLayout' | 'memberLoads' | 'lateral' | 'roof' | 'loadDefinitions' | 'memberName' | 'reactions' | 'model' | 'grid' | 'materials' | 'sections' | 'loads' | 'groups' | 'analysis' | 'design' | 'bench' | 'modules' | 'shortcuts' | 'about' | 'plans' | 'checks' | 'ai' | 'slabs' | 'start';
 type ColorMode = 'type' | 'section' | 'group' | 'custom';
 type SlabDraw = { type: 'two-way' | 'one-way-x' | 'one-way-y' | 'post-tensioned'; t: number; sdl: number; ll: number };
 const START_SEEN = 'ucc.start.seen';
@@ -80,6 +83,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
   const [selected, setSelected] = useState<string[]>([]);
   const [legend, setLegend] = useState<Legend | null>(null);
   const [vopts, setVopts] = useState<ViewOpts>(defaultViewOpts);
+  const [ptTarget, setPtTarget] = useState('');
   const [appliedMode, setAppliedMode] = useState<AppliedLoadMode>('frame');
   const [loadTarget, setLoadTarget] = useState('');
   const [appliedCase, setAppliedCase] = useState('');
@@ -128,7 +132,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
   const base = useMemo(() => imported ?? generateBuilding(params), [params, imported]);
   const edited = useMemo(() => applyOps(base, ops), [base, ops]);
   const full = edited.model;
-  const seismicSlabWarning = !!full.meta?.lateral?.seismic && ops.some((op) => op.op === 'slab' || op.op === 'slabDelete' || op.op === 'assignSlabLoad');
+  const seismicSlabWarning = !!full.meta?.lateral?.seismic && !full.meta.lateral.seismic.massSource && ops.some((op) => op.op === 'slab' || op.op === 'slabDelete' || op.op === 'assignSlabLoad');
   const roofWarning = !imported && (params.gableRise ?? 0) > 0;
   const warnings = [
     ...edited.warnings,
@@ -170,6 +174,11 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
     if (!currentRun) return;
     if (model.nodes.length > MAX_NODES) {
       setCompletedRun({ request: currentRun, reply: { ok: false, error: `โมเดลมี ${model.nodes.length} จุดต่อ เกินเพดาน ${MAX_NODES} จุด ลองรันแบบ XY ทีละชั้น` } });
+      return;
+    }
+    const validationErrors = checkModel(model);
+    if (validationErrors.length) {
+      setCompletedRun({ request: currentRun, reply: { ok: false, error: validationErrors.slice(0, 5).join(' · ') } });
       return;
     }
     let worker: Worker | undefined;
@@ -517,6 +526,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
       { label: 'Load Cases / Load Combinations…', run: () => openForm('loadDefinitions') },
       { label: 'กลุ่มชิ้นส่วน (Groups)…', run: () => openForm('groups') },
       { label: 'หลังคาจั่ว…', run: () => openForm('roof'), disabled: !!imported },
+      { label: 'Mass Source · มวลแผ่นดินไหว…', run: () => openForm('massSource') },
       { label: 'ระบบพื้นและพื้นรายช่อง (Slabs)…', run: () => openForm('slabs') },
       { label: 'โมเดลและประวัติการแก้ไข…', run: () => openForm('model') },
     ] },
@@ -573,6 +583,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
     { label: 'Analyze', items: [
       { label: 'ประเภทโมเดล · โครง 3D', icon: <Box size={14} />, checked: !xy, run: () => { resetAnalysis(); setRunDim('3D'); } },
       { label: 'ประเภทโมเดล · พื้น 2D ระนาบ XY', icon: <Grid3x3 size={14} />, checked: xy, run: () => { resetAnalysis(); setRunDim('XY'); setRunLevel(levels.some((story) => story.z === pz) ? pz : levels[0]?.z ?? pz); } },
+      { label: 'Check Model…', run: () => openForm('modelCheck') },
       { label: 'รันวิเคราะห์', icon: <Play size={14} />, run: () => runAnalysis(runDim) },
       { sep: true },
       { label: analysisPending ? 'ยกเลิกการวิเคราะห์' : 'ล้างผลวิเคราะห์', run: resetAnalysis, disabled: !currentRun },
@@ -823,6 +834,19 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
         <MemberLoads model={full} level={pz} target={loadTarget} mode={appliedMode} caseId={appliedCaseId} show={showAppliedLoads}
           onTarget={setLoadTarget} onMode={(kind) => showMemberLoads(kind)} onCase={setAppliedCase} onShow={setShowAppliedLoads} onApply={addOp} />
       </FloatWin>}
+      {forms.includes('modelCheck') && <FloatWin title="Check Model" onClose={() => closeForm('modelCheck')} x={100} y={108} width={480}>
+        {checkModel(model).length ? <ul>{checkModel(model).map((error, index) => <li key={index}>{error}</li>)}</ul>
+          : <p>ไม่พบข้อผิดพลาดจากการตรวจรหัส จุดปลาย หน้าตัด วัสดุ และ diaphragm ซ้ำ</p>}
+        {warnings.length > 0 && <ul>{warnings.map((warning, index) => <li className="warn" key={index}>{warning}</li>)}</ul>}
+      </FloatWin>}
+      {forms.includes('massSource') && <FloatWin title="Mass Source" onClose={() => closeForm('massSource')} x={100} y={108} width={510}>
+        <MassSourceForm model={full} onApply={(factors) => addOp({ op: 'massSource', factors })} />
+      </FloatWin>}
+      {forms.includes('ptLayout') && (full.meta?.slabs ?? []).filter((panel) => panel.id === ptTarget && panel.type === 'post-tensioned').map((panel) =>
+        <FloatWin key={panel.id} title={`ผังพื้น PT · ${panel.id}`} onClose={() => closeForm('ptLayout')} x={90} y={108} width={480}>
+          <PtLayoutForm panel={panel} onApply={(layout) => { addOp({ op: 'ptLayout', slab: panel.id, layout }); closeForm('ptLayout'); }} />
+        </FloatWin>
+      )}
       {forms.includes('roof') && <FloatWin title="โครงหลังคาจั่ว" onClose={() => closeForm('roof')} x={130} y={108} width={470}>
         <NumField label="ยกสันหลังคาจากชั้นบนสุด (0 = เอาออก)" unit="m" value={params.gableRise ?? 0} min={0} max={20} onChange={(value) => set('gableRise', value)} />
         <p className="warn" style={{ margin: 0 }}>จันทันต่อกับแนวเสาริมทั้งสองด้าน สันวิ่งแนว X และใช้หน้าตัดคานของอาคาร โปรแกรมยังไม่สร้างโหลดมุง แรงลมบนหลังคา หรือมวลแผ่นดินไหวหลังคาให้</p>
@@ -883,6 +907,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
               <td className="num">{sl.id}</td><td>{{ 'two-way': 'สองทาง', 'one-way-x': '1 ทาง X', 'one-way-y': '1 ทาง Y', plank: 'แผ่นสำเร็จ', cantilever: 'ยื่น', 'post-tensioned': 'โพสเทนชัน (PT)' }[sl.type]}</td>
               <td className="r num">{fmt(sl.x1 - sl.x0, 2)}×{fmt(sl.y1 - sl.y0, 2)}</td><td className="r num">{fmt(sl.thickness * 100, 0)} cm</td><td className="r num">{fmt(sl.live, 2)}</td>
               <td className="r">
+                {sl.type === 'post-tensioned' && <button className="btn" onClick={() => { setPtTarget(sl.id); closeForm('slabs'); openForm('ptLayout'); }}>ผัง PT</button>}
                 {sl.type !== 'cantilever' && <button className="btn" title="ใช้ชนิด ความหนา และโหลดที่ตั้งไว้ด้านบนกับแผงนี้" onClick={() => addOp({ op: 'slab', replaceId: sl.id, x0: sl.x0, x1: sl.x1, y0: sl.y0, y1: sl.y1, z: sl.z, ...slabDraw })}>ใช้ค่าพื้น</button>}
                 <button className="icon-btn" style={{ width: 26, height: 26 }} onClick={() => addOp({ op: 'slabDelete', ids: [sl.id] })} aria-label={`ลบพื้น ${sl.id}`}><Trash2 size={14} /></button></td>
             </tr>

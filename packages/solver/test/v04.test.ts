@@ -181,3 +181,24 @@ describe('Individual frame and area loads', () => {
     expect(base.meta!.slabs!.find((panel) => panel.id === slab.id)?.extraLoads).toBeUndefined();
   });
 });
+
+describe('Model mass source', () => {
+  it('includes revised area loads by their case and conserves generated base shear', () => {
+    const base = small();
+    const slab = base.meta!.slabs!.find((panel) => panel.type === 'two-way')!;
+    const factors = { DL: 1, SDL: 1, LL: 0.25 };
+    const before = applyOps(base, [{ op: 'massSource', factors }]);
+    const after = applyOps(base, [
+      { op: 'massSource', factors }, { op: 'assignSlabLoad', slab: slab.id, case: 'LL', q: 2 },
+    ]);
+    expect(before.warnings).toEqual([]);
+    expect(after.warnings).toEqual([]);
+    const old = before.model.meta!.lateral!.seismic!;
+    const updated = after.model.meta!.lateral!.seismic!;
+    expect(updated.W - old.W).toBeCloseTo(0.25 * 2 * (slab.x1 - slab.x0) * (slab.y1 - slab.y0));
+    for (const [caseId, direction] of [['EX', 0], ['EY', 1]] as const) {
+      const sum = after.model.nodalLoads.filter((load) => load.case === caseId).reduce((weight, load) => weight + load.F[direction], 0);
+      expect(sum).toBeCloseTo(updated.V);
+    }
+  });
+});

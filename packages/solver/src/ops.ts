@@ -1,12 +1,15 @@
 import { memberAxes, memberEnds } from './frame';
 import { rectSection, sectionName } from './generate';
+import { applyMassSource } from './massSource';
 import { panelEdgeLoads } from './slabs';
-import type { Combo, Fix6, Group, LoadCase, MemberDef, MemberLoad, Model, NodeDef, SlabPanel } from './types';
+import type { Combo, Fix6, Group, LoadCase, MemberDef, MemberLoad, Model, NodeDef, PtSlabLayout, SlabPanel } from './types';
 
 export type ReleaseDof = 'T' | 'M2' | 'M3';
 
 /** Model edits applied on top of a generated model (stored with the project). */
 export type Op =
+  | { op: 'massSource'; factors: Record<string, number> | null }
+  | { op: 'ptLayout'; slab: string; layout: PtSlabLayout }
   | { op: 'memberName'; member: string; name: string }
   | { op: 'loadCase'; value: LoadCase }
   | { op: 'loadCombo'; value: Combo }
@@ -231,6 +234,13 @@ export function applyOps(base: Model, ops: Op[]): { model: Model; warnings: stri
   const has = (id: string) => m.members.some((x) => x.id === id);
   for (const o of ops) {
     switch (o.op) {
+      case 'massSource': break;
+      case 'ptLayout': {
+        const slab = m.meta?.slabs?.find((panel) => panel.id === o.slab && panel.type === 'post-tensioned');
+        if (slab) slab.pt = o.layout;
+        else warnings.push(`ไม่พบแผง PT ${o.slab}`);
+        break;
+      }
       case 'divide':
         for (const id of o.members) {
           if (!has(id)) { warnings.push(`แบ่ง: ไม่พบ ${id}`); continue; }
@@ -375,7 +385,7 @@ export function applyOps(base: Model, ops: Op[]): { model: Model; warnings: stri
         const x0 = Math.min(geometry.x0, geometry.x1), x1 = Math.max(geometry.x0, geometry.x1), y0 = Math.min(geometry.y0, geometry.y1), y1 = Math.max(geometry.y0, geometry.y1);
         if (x1 - x0 < 0.1 || y1 - y0 < 0.1) { warnings.push('พื้นเล็กเกินไป'); break; }
         if (previous) m.memberLoads = m.memberLoads.filter((load) => load.src !== previous.id);
-        const panel: SlabPanel = { id, story, x0, y0, x1, y1, z: geometry.z, type: o.type, thickness: o.t, dead: 24 * o.t + o.sdl, live: o.ll, sdl: o.sdl, cases: cs, extraLoads: previous?.extraLoads, continuous: [false, false, false, false] };
+        const panel: SlabPanel = { id, story, x0, y0, x1, y1, z: geometry.z, type: o.type, thickness: o.t, dead: 24 * o.t + o.sdl, live: o.ll, sdl: o.sdl, cases: cs, extraLoads: previous?.extraLoads, pt: o.type === 'post-tensioned' ? previous?.pt : undefined, continuous: [false, false, false, false] };
         const missing = new Set<string>();
         for (const [q, c] of [[24 * o.t, cs.dead], [o.sdl, cs.sdl], [o.ll, cs.live]] as [number, string][]) {
           if (!(q > 0)) continue;
@@ -486,6 +496,11 @@ export function applyOps(base: Model, ops: Op[]): { model: Model; warnings: stri
         break;
       }
     }
+  }
+  const source = [...ops].reverse().find((item) => item.op === 'massSource');
+  if (source?.factors) {
+    const error = applyMassSource(m, source.factors);
+    if (error) warnings.push(error);
   }
   return { model: m, warnings };
 }
