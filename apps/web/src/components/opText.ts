@@ -44,5 +44,6 @@ export function opText(o: Op): string {
     case 'jointSpring': return `${o.stiffness.some((k) => k > 0) ? 'กำหนด' : 'ลบ'}สปริง · ${o.nodes.length} จุด`;
     case 'slab': return `พื้น${o.type === 'two-way' ? 'สองทาง' : 'ทางเดียว'} ${Math.round(o.t * 100)} cm (${fmt(o.x1 - o.x0, 2)}×${fmt(o.y1 - o.y0, 2)} m) SDL ${o.sdl} LL ${o.ll} kN/m²`;
     case 'slabDelete': return `ลบพื้น ${o.ids.join(', ')}`;
+    case 'slabMesh': return o.mesh ? `Shell mesh ${o.mesh.size} m · ${o.ids.length} แผง` : `ถอด Shell mesh · ${o.ids.length} แผง`;
   }
 }

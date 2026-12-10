@@ -28,14 +28,15 @@ function bilinear(xi: number, eta: number) {
 }
 
 /** Flat MITC4 shell, with membrane, bending and an energy penalty for the drilling rotation. */
-export function prepareShell(nodes: [NodeDef, NodeDef, NodeDef, NodeDef], material: Material, thickness: number) {
+export function prepareShell(nodes: [NodeDef, NodeDef, NodeDef, NodeDef], material: Material, thickness: number, midOffset = 0, winkler = 0) {
   const { E, G, gamma } = material;
   const nu = E / (2 * G) - 1;
-  if (![E, G, gamma, thickness, nu].every(Number.isFinite) || E <= 0 || G <= 0 || gamma < 0 || thickness <= 0 || nu <= -1 || nu >= 0.5) {
+  if (![E, G, gamma, thickness, nu, midOffset].every(Number.isFinite) || E <= 0 || G <= 0 || gamma < 0 || thickness <= 0 || nu <= -1 || nu >= 0.5) {
     throw new Error('ตรวจ E, G, น้ำหนักจำเพาะ และความหนาของ Shell');
   }
   const points = nodes.map(({ x, y, z }): Vec3 => [x, y, z]);
   if (points.some((point) => point.some((x) => !Number.isFinite(x)))) throw new Error('พิกัดของแผง Shell ต้องเป็นตัวเลขจำกัด');
+  if (!Number.isFinite(winkler) || winkler < 0) throw new Error('ความแข็งดิน Winkler ต้องเป็นตัวเลขตั้งแต่ศูนย์ขึ้นไป');
   const local = points.map((point) => subtract(point, points[0]));
   const e1 = unit(local[1]), normal = unit(cross(e1, local[3])), e2 = cross(normal, e1);
   const scale = Math.max(...local.map((point) => Math.hypot(...point)));
@@ -90,6 +91,7 @@ export function prepareShell(nodes: [NodeDef, NodeDef, NodeDef, NodeDef], materi
       rz[j] = y / 2; rz[j + 1] = -x / 2; rz[j + 5] = N[i];
     }
     for (let i = 0; i < SIZE; i++) {
+      ex[i] += midOffset * bx[i]; ey[i] += midOffset * by[i]; exy[i] += midOffset * bxy[i];
       const sxParent = ((1 - eta) * bottom[i] + (1 + eta) * top[i]) / 2;
       const syParent = ((1 - xi) * left[i] + (1 + xi) * right[i]) / 2;
       sx[i] = (ye * sxParent - yx * syParent) / det;
@@ -100,10 +102,16 @@ export function prepareShell(nodes: [NodeDef, NodeDef, NodeDef, NodeDef], materi
 
   const weights = new Float64Array(4);
   const stiffness = new Float64Array(SIZE * SIZE);
+  const ground = winkler ? new Float64Array(16) : undefined;
   const ratio = (1 - nu) / 2;
   for (const xi of [-GAUSS, GAUSS]) for (const eta of [-GAUSS, GAUSS]) {
     const { N, det, rows: [ex, ey, exy, bx, by, bxy, sx, sy, rz] } = at(xi, eta);
     for (let i = 0; i < 4; i++) weights[i] += det * N[i];
+    if (ground) for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) {
+      const k = det * winkler * N[i] * N[j];
+      ground[i * 4 + j] += k;
+      for (let a = 0; a < 3; a++) for (let b = 0; b < 3; b++) stiffness[(i * 6 + a) * SIZE + j * 6 + b] += k * normal[a] * normal[b];
+    }
     for (let i = 0; i < SIZE; i++) for (let j = 0; j <= i; j++) {
       const km = ex[i] * (ex[j] + nu * ey[j]) + ey[i] * (ey[j] + nu * ex[j]) + ratio * exy[i] * exy[j];
       const kb = bx[i] * (bx[j] + nu * by[j]) + by[i] * (by[j] + nu * bx[j]) + ratio * bxy[i] * bxy[j];
@@ -114,7 +122,7 @@ export function prepareShell(nodes: [NodeDef, NodeDef, NodeDef, NodeDef], materi
   }
   const centre = at(0, 0).rows;
   return {
-    stiffness, weights, normal, weightPerArea: gamma * t,
+    stiffness, weights, normal, ground, weightPerArea: gamma * t,
     forces(displacement: Float64Array): ShellForces {
       const [ex, ey, exy, bx, by, bxy, sx, sy] = centre.map((row) => dot(row, displacement));
       return [

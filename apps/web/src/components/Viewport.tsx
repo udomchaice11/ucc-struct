@@ -10,6 +10,7 @@ import { fmt } from '../lib/format';
 import { UNIT_SYS, unitOf, type UnitSys } from '../lib/units';
 import { heat, hex } from '../lib/colormap';
 import { LabelSpace } from '../lib/labelSpace';
+import { shellValue, type ShellComponent } from './ShellResults';
 
 export type Display = 'none' | 'deformed' | 'beam-deflection' | 'stress' | 'design' | ForceKey;
 export type ReactionView = { component: number; mode: 'color' | 'bars' };
@@ -26,6 +27,8 @@ export const defaultViewOpts: ViewOpts = { extrude: false, shrink: false, grid: 
 export interface ViewportProps {
   model: Model;
   result: LoadResult | null;
+  shellResult?: LoadResult | null;
+  shellComponent?: ShellComponent;
   modalShape?: Float64Array;
   modalPlaying?: boolean;
   units?: UnitSys;
@@ -146,6 +149,7 @@ class Ctl {
   down: { x: number; y: number; point?: Point; box: boolean } | null = null;
   snapTag = document.createElement('div');
   forceTip = document.createElement('div');
+  shellHit?: { mesh: THREE.Mesh; ids: string[] };
   selectionBox = document.createElement('div');
   visibleNodes: Set<string> | undefined;
   selectionIds: Set<string> | undefined;
@@ -427,6 +431,19 @@ class Ctl {
   private showForceTip(x: number, y: number, rect: DOMRect) {
     this.forceTip.hidden = true;
     const { display, result, units = 'kN' } = this.props;
+    const c = this.props.shellComponent;
+    if (c && this.shellHit && this.props.shellResult?.shells) {
+      const ray = new THREE.Raycaster();
+      ray.setFromCamera(new THREE.Vector2(2 * x / rect.width - 1, 1 - 2 * y / rect.height), this.camera);
+      const hit = ray.intersectObject(this.shellHit.mesh)[0];
+      const id = hit?.faceIndex == null ? undefined : this.shellHit.ids[Math.floor(hit.faceIndex / 2)];
+      const f = id && this.props.shellResult.shells[id];
+      if (f) {
+        const U = UNIT_SYS[units];
+        this.placeForceTip(`${id} · ${c} ${fmt(shellValue(f, c) * U.f, U.d)} ${c.startsWith('M') ? U.M : U.F}/m`, x, y, rect);
+        return;
+      }
+    }
     if (!result || !['N', 'V2', 'V3', 'T', 'M2', 'M3'].includes(display)) return;
     const hit = this.pickMember(x, y, rect);
     if (!hit) return;
@@ -439,7 +456,11 @@ class Ctl {
     if (!forces || !Number.isFinite(distance)) return;
     const key = display as ForceKey;
     const value = forces[key] * UNIT_SYS[units].f;
-    this.forceTip.textContent = `${member.name ?? member.id} · ${result.id} · x ${fmt(distance, 2)} m · ${key} ${fmt(value, UNIT_SYS[units].d)} ${unitOf(units, key)}`;
+    this.placeForceTip(`${member.name ?? member.id} · ${result.id} · x ${fmt(distance, 2)} m · ${key} ${fmt(value, UNIT_SYS[units].d)} ${unitOf(units, key)}`, x, y, rect);
+  }
+
+  private placeForceTip(text: string, x: number, y: number, rect: DOMRect) {
+    this.forceTip.textContent = text;
     this.forceTip.style.left = `${Math.max(6, Math.min(x + 12, rect.width - 244))}px`;
     this.forceTip.style.top = `${Math.max(4, Math.min(y + 12, rect.height - 44))}px`;
     this.forceTip.hidden = false;
@@ -573,7 +594,7 @@ class Ctl {
         }
       }
     }
-    const sig = [model, result, props.display, props.scale, (props.selected ?? []).join('|'), props.focusZ, opts.extrude, opts.shrink, opts.slabs, opts.sections, opts.diaphragms, props.isolate, opts.memberLabels, opts.slabLoadPaths, opts.forceValues, props.units, props.reactionView, props.lateralCase, props.displacement, props.resultModel, props.slabGrid, props.appliedCase, props.appliedMode, theme, props.ratios, props.designStatuses, props.colors, props.clipZ, (props.drawStart ?? []).join(','), (props.selectedNodes ?? []).join('|')];
+    const sig = [model, result, props.display, props.scale, (props.selected ?? []).join('|'), props.focusZ, opts.extrude, opts.shrink, opts.slabs, opts.sections, opts.diaphragms, props.isolate, opts.memberLabels, opts.slabLoadPaths, opts.forceValues, props.units, props.reactionView, props.lateralCase, props.displacement, props.resultModel, props.slabGrid, props.appliedCase, props.appliedMode, theme, props.ratios, props.designStatuses, props.colors, props.clipZ, (props.drawStart ?? []).join(','), (props.selectedNodes ?? []).join('|'), props.shellComponent, props.shellResult];
     if (this.lastSig && sig.every((v, i) => v === this.lastSig![i])) return;
     this.lastSig = sig;
     this.buildDynamic(opts);
@@ -772,8 +793,70 @@ class Ctl {
     }
   }
 
+  private buildShellOverlay(opts: ViewOpts) {
+    this.shellHit = undefined;
+    const { model, shellResult, shellComponent, clipZ } = this.props;
+    if (opts.slabs === false || !model.shells?.length) return;
+    const contour = !!(shellComponent && shellResult?.shells);
+    const colourPositive = new THREE.Color('#dc4937'), colourNegative = new THREE.Color('#2162b5'), neutral = new THREE.Color('#edf1f7');
+    const meshFill = new THREE.Color(this.theme === 'dark' ? '#366480' : '#95bbd4');
+    const position: number[] = [], color: number[] = [], lines: number[] = [], ids: string[] = [];
+    let peak = 0;
+    if (contour) for (const f of Object.values(shellResult!.shells!)) peak = Math.max(peak, Math.abs(shellValue(f, shellComponent!)));
+    const addFace = (corners: THREE.Vector3[], colour: THREE.Color) => {
+      for (const i of [0, 1, 2, 0, 2, 3]) {
+        const point = corners[i];
+        position.push(point.x, point.y, point.z);
+        color.push(colour.r, colour.g, colour.b);
+      }
+    };
+
+    for (const shell of model.shells) {
+      const nodes = shell.nodes.map((id) => this.nodesById.get(id));
+      if (nodes.some((node) => !node || (clipZ != null && Math.abs(node.z - clipZ) > 1e-6))) continue;
+      const points = nodes.map((node) => new THREE.Vector3(node!.x, node!.y, node!.z));
+      const normal = points[1].clone().sub(points[0]).cross(points[3].clone().sub(points[0])).normalize();
+      const f = shellResult?.shells?.[shell.id];
+      const value = contour && f ? shellValue(f, shellComponent!) : 0;
+      const tint = contour && f ? neutral.clone().lerp(value < 0 ? colourNegative : colourPositive, peak ? Math.abs(value) / peak : 0) : meshFill;
+      const solid = opts.extrude && clipZ == null && !contour;
+      const top = points.map((point) => point.clone().addScaledVector(normal, solid ? (shell.midOffset ?? 0) + shell.thickness / 2 : 0.004));
+      addFace(top, tint);
+      ids.push(shell.id);
+      if (solid) {
+        const bottom = points.map((point) => point.clone().addScaledVector(normal, (shell.midOffset ?? 0) - shell.thickness / 2));
+        addFace(bottom, tint);
+        for (let i = 0; i < 4; i++) {
+          const j = (i + 1) % 4;
+          addFace([top[i], top[j], bottom[j], bottom[i]], tint);
+        }
+      }
+      for (let i = 0; i < 4; i++) {
+        const a = top[i], b = top[(i + 1) % 4];
+        lines.push(a.x, a.y, a.z, b.x, b.y, b.z);
+      }
+    }
+    if (!ids.length) return;
+    const surfaces = new THREE.BufferGeometry();
+    surfaces.setAttribute('position', new THREE.Float32BufferAttribute(position, 3));
+    surfaces.setAttribute('color', new THREE.Float32BufferAttribute(color, 3));
+    const mesh = new THREE.Mesh(surfaces, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide,
+      transparent: true, opacity: contour ? 0.86 : 0.36, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1 }));
+    mesh.renderOrder = 1;
+    this.dyn.add(mesh);
+    const grid = new THREE.BufferGeometry();
+    grid.setAttribute('position', new THREE.Float32BufferAttribute(lines, 3));
+    const edges = new THREE.LineSegments(grid, new THREE.LineBasicMaterial({
+      color: this.theme === 'dark' ? 0xa0c6db : 0x294764, transparent: true, opacity: contour ? 0.3 : 0.65, depthWrite: false,
+    }));
+    edges.renderOrder = 2;
+    this.dyn.add(edges);
+    if (contour) this.shellHit = { mesh, ids };
+  }
+
   buildDynamic(opts: ViewOpts) {
     this.clear(this.dyn);
+    this.buildShellOverlay(opts);
     this.mats = this.mats.filter((m) => this.stat.children.some((c) => (c as LineSegments2).material === m));
     const P = PAL[this.theme];
     const { model, result, display, focusZ } = this.props;
@@ -974,7 +1057,7 @@ class Ctl {
           if (tendonPos.length) this.dyn.add(this.lines(tendonPos, tendonColors, 1, 0.75));
         }
         this.dyn.add(label);
-        if (!opts.slabLoadPaths || cantilever) continue;
+        if (!opts.slabLoadPaths || cantilever || p.mesh) continue;
         const pathColor = hex(twoWay
           ? this.theme === 'light' ? '#886014' : '#e8bd65'
           : this.theme === 'light' ? '#126957' : '#78d9c0');

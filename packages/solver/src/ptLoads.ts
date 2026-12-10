@@ -3,6 +3,64 @@ import type { Model, NodalLoad, SlabPanel } from './types';
 
 export const PT_CASE = 'PT';
 
+/** Apply the profile's nodal wrench directly to the shell through bilinear shape functions. */
+export function panelPtShellLoads(model: Model, panel: SlabPanel): { loads: NodalLoad[]; error?: string } {
+  const layout = panel.pt;
+  if (!layout?.applyFrameLoads) return { loads: [] };
+  const fail = (error: string) => ({ loads: [], error: `${panel.id}: ${error}` });
+  const directions = [layout.x, layout.y];
+  if (!directions.some((axis) => axis.tendons > 0) || directions.some((axis) => !Number.isInteger(axis.tendons) || axis.tendons < 0
+    || (axis.tendons > 0 && (!Number.isFinite(axis.force) || axis.force <= 0 || !axis.profile || !validPtProfile(axis.profile, panel.thickness)))))
+    return fail('ระบุจำนวนลวด แรงประสิทธิผล และ Profile ที่ถูกต้องทุกแนวที่มีลวด');
+  const joints = new Map(model.nodes.map((node) => [node.id, node]));
+  const cells = (model.shells ?? []).filter((shell) => shell.panel === panel.id).map((shell) => ({
+    ids: shell.nodes, a: joints.get(shell.nodes[0])!, c: joints.get(shell.nodes[2])!,
+  }));
+  if (!cells.length) return fail('ไม่พบ mesh ของแผง PT');
+  const loads = new Map<string, NodalLoad>();
+  const transfer = (x: number, y: number, height: number, fx: number, fy: number, fz: number) => {
+    const quad = cells.find(({ a, c }) => a.x - 1e-7 <= x && x <= c.x + 1e-7 && a.y - 1e-7 <= y && y <= c.y + 1e-7);
+    if (!quad) return false;
+    const { a, c, ids } = quad;
+    const s = Math.max(0, Math.min(1, (x - a.x) / (c.x - a.x))), t = Math.max(0, Math.min(1, (y - a.y) / (c.y - a.y)));
+    const weights = [(1 - s) * (1 - t), s * (1 - t), s * t, (1 - s) * t];
+    const ez = height - panel.thickness / 2;
+    for (const [i, node] of ids.entries()) {
+      const w = weights[i];
+      if (!w) continue;
+      const row: NodalLoad = loads.get(node) ?? { case: PT_CASE, node, ptPanel: panel.id, F: [0, 0, 0, 0, 0, 0] };
+      row.F[0] += w * fx; row.F[1] += w * fy; row.F[2] += w * fz;
+      row.F[3] -= w * ez * fy; row.F[4] += w * ez * fx;
+      loads.set(node, row);
+    }
+    return true;
+  };
+  const lx = panel.x1 - panel.x0, ly = panel.y1 - panel.y0;
+  for (const [k, axis] of directions.entries()) {
+    if (!axis.tendons || !axis.profile) continue;
+    const alongX = k === 0;
+    // A band is represented by its resultant along the centreline. Uniform tendons
+    // use the midpoints of equal tributary widths across the slab.
+    const lines = axis.layout === 'banded' ? 1 : axis.tendons;
+    const force = axis.tendons * axis.force / lines;
+    for (let line = 0; line < lines; line++) {
+      const across = (line + 0.5) / lines;
+      for (let j = 1; j < axis.profile.length; j++) {
+        const a = axis.profile[j - 1], b = axis.profile[j];
+        const run = (b.station - a.station) * (alongX ? lx : ly), rise = b.height - a.height;
+        const length = Math.hypot(run, rise);
+        const fh = force * run / length, fz = force * rise / length;
+        const add = (p: typeof a, sign: number) => transfer(
+          panel.x0 + lx * (alongX ? p.station : across), panel.y0 + ly * (alongX ? across : p.station), p.height,
+          alongX ? sign * fh : 0, alongX ? 0 : sign * fh, sign * fz,
+        );
+        if (!add(a, 1) || !add(b, -1)) return fail('Profile ลวดบางจุดอยู่นอก mesh');
+      }
+    }
+  }
+  return { loads: [...loads.values()] };
+}
+
 /** Static transfer of the tendon wrench to the four supporting frame joints. */
 export function panelPtLoads(model: Model, panel: SlabPanel): { loads: NodalLoad[]; error?: string } {
   const layout = panel.pt;
@@ -75,10 +133,10 @@ export function applyPtFrameLoads(model: Model): string[] {
   if (!requested.length) return [];
   const existing = model.cases.find((loadCase) => loadCase.id === PT_CASE);
   if (existing && (existing.kind !== 'other' || existing.selfWeight)) return ['กรณีโหลด PT สำหรับแรงลวดต้องเป็นประเภทอื่น ๆ และมีตัวคูณน้ำหนักตัวเองเป็นศูนย์'];
-  const results = requested.map((panel) => panelPtLoads(model, panel));
+  const results = requested.map((panel) => panel.mesh ? panelPtShellLoads(model, panel) : panelPtLoads(model, panel));
   const errors = results.flatMap((item) => item.error ? [item.error] : []);
   if (errors.length) return errors;
-  if (!existing) model.cases.push({ id: PT_CASE, name: 'แรงสมมูลจากลวด PT · โครงคาน–เสา', kind: 'other' });
+  if (!existing) model.cases.push({ id: PT_CASE, name: 'แรงสมมูลจากลวด PT', kind: 'other' });
   model.nodalLoads = [...model.nodalLoads.filter((load) => !load.ptPanel), ...results.flatMap((item) => item.loads)];
   return [];
 }

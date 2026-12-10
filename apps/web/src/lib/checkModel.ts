@@ -3,7 +3,7 @@ import { MAX_NODES } from './modelSize';
 
 export type ModelIssue = { message: string; member?: string; node?: string; slab?: string };
 export function checkModel(model: Model): ModelIssue[] {
-  const errors: ModelIssue[] = (model.meta?.ptErrors ?? []).map((message) => ({ message }));
+  const errors: ModelIssue[] = [...(model.meta?.ptErrors ?? []), ...(model.meta?.meshErrors ?? [])].map((message) => ({ message }));
   const issue = (message: string, target?: Omit<ModelIssue, 'message'>) => errors.push({ message, ...target });
   for (const [id, item] of Object.entries(model.meta?.cfdWind ?? {})) {
     if (item.stale) issue(`${id}: คำนวณ CFD ใหม่ให้ตรงกับกรอบอาคารและระดับชั้นก่อน Run`);
@@ -37,6 +37,7 @@ export function checkModel(model: Model): ModelIssue[] {
     if (!sections.has(member.section) || !materials.has(member.material)) issue(`${member.id}: ไม่พบหน้าตัดหรือวัสดุ`, { member: member.id });
   }
   const shellIds = new Set<string>();
+  const soilAnchors = new Set<string>();
   if (model.shells?.length && model.analysis && model.analysis.dim !== '3D') issue('แผง Shell ใช้การวิเคราะห์โครง 3D');
   for (const shell of model.shells ?? []) {
     const target = { node: shell.nodes?.[0] };
@@ -51,6 +52,7 @@ export function checkModel(model: Model): ModelIssue[] {
       const a = shell.nodes[i], b = shell.nodes[(i + 1) % 4];
       connect(a, b); connect(b, a);
     }
+    if ((shell.winkler ?? 0) > 0) for (const id of shell.nodes) soilAnchors.add(id);
   }
   const groups = new Set<string>();
   for (const diaphragm of model.diaphragms ?? []) {
@@ -66,6 +68,7 @@ export function checkModel(model: Model): ModelIssue[] {
   const dim = model.analysis?.dim;
   const activeDofs = dim === 'XY' ? [2, 3, 4] : dim === 'XZ' ? [0, 2, 4] : [0, 1, 2, 3, 4, 5];
   const anchors = new Set(model.supports.filter((support) => activeDofs.some((dof) => support.fix[dof] || (support.spring?.[dof] ?? 0) > 0)).map((support) => support.node));
+  for (const id of soilAnchors) anchors.add(id);
   for (const support of model.supports) {
     if (!nodes.has(support.node)) issue(`จุดรองรับ ${support.node}: ไม่พบจุดต่อ`);
     if (!support.spring) continue;
@@ -118,7 +121,7 @@ export function checkModel(model: Model): ModelIssue[] {
     issue(`พื้น ${id}: ขอบรับโหลด ${edges.join(', ')} ไม่มีคานรองรับครบ`, { slab: id });
   }
   for (const panel of model.meta?.slabs ?? []) {
-    if (!panel.cases || panel.type === 'cantilever') continue;
+    if (!panel.cases || panel.type === 'cantilever' || panel.mesh) continue;
     const area = (panel.x1 - panel.x0) * (panel.y1 - panel.y0);
     const assignedCases = new Set([...Object.values(panel.cases), ...Object.keys(panel.extraLoads ?? {})]);
     for (const id of assignedCases) {

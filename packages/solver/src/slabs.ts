@@ -5,6 +5,13 @@ const TOL = 1e-3;
 
 export interface Bay { x0: number; y0: number; x1: number; y1: number }
 
+export function findSlabGridBay(model: Model, x: number, y: number): Bay | null {
+  const bounds = (grid: number[], value: number) => [Math.max(...grid.filter((v) => v <= value)), Math.min(...grid.filter((v) => v >= value))];
+  const [x0, x1] = bounds((model.meta?.gridX ?? []).map((g) => g.x), x);
+  const [y0, y1] = bounds((model.meta?.gridY ?? []).map((g) => g.y), y);
+  return [x0, x1, y0, y1].every(Number.isFinite) && x1 - x0 >= 0.1 && y1 - y0 >= 0.1 ? { x0, x1, y0, y1 } : null;
+}
+
 export function slabLoadForCase(panel: SlabPanel, caseId: string): number {
   const cases = panel.cases ?? { dead: 'DL', sdl: 'SDL', live: 'LL' };
   const sdl = panel.sdl ?? 0;
@@ -59,7 +66,7 @@ export function panelEdgeLoads(m: Model, p: PanelGeometry, q: number, caseId: st
 export function unsupportedSlabEdges(model: Model) {
   const floors = new Map<number, ReturnType<typeof levelBeams>>();
   return (model.meta?.slabs ?? []).flatMap((slab) => {
-    if (slab.type === 'cantilever') return [];
+    if (slab.type === 'cantilever' || slab.mesh) return [];
     let beams = floors.get(slab.z);
     if (!beams) { beams = levelBeams(model, slab.z); floors.set(slab.z, beams); }
     const { missing } = edgeLoads(beams, slab, 0, '', slab.id);

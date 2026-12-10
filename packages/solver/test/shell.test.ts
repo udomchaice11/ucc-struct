@@ -108,4 +108,21 @@ describe('flat MITC4 shell', () => {
     expect(() => analyze(m)).toThrow(ModelError);
     expect(() => analyze(m)).toThrow(/S0-0.*ระนาบเดียวกัน/);
   });
+
+  it('gives a uniformly loaded Winkler slab w=q/k and recovers its full soil reaction', () => {
+    const m = plate(2), q = 12, k = 9000;
+    m.supports = [
+      { node: 'J0-0', fix: [true, true, false, false, false, false] },
+      { node: 'J2-0', fix: [false, true, false, false, false, false] },
+    ];
+    for (const panel of m.shells!) panel.winkler = k;
+    m.shellLoads = m.shells!.map(({ id }) => ({ case: 'P', shell: id, pressure: -q }));
+    m.combos = [{ id: 'U', name: '2P', factors: { P: 2 } }];
+    const r = analyze(m);
+    for (let i = 0; i < m.nodes.length; i++) expect(r.cases.P.disp[i * 6 + 2]).toBeCloseTo(-q / k, 12);
+    const total = (loads: Record<string, number[]>) => Object.values(loads).reduce((sum, force) => sum + force[2], 0);
+    expect(total(r.cases.P.groundReactions!)).toBeCloseTo(q * L ** 2, 7);
+    expect(total(r.combos.U.groundReactions!)).toBeCloseTo(2 * q * L ** 2, 7);
+    expect(equilibriumChecks(m, r).every((check) => check.ok)).toBe(true);
+  });
 });

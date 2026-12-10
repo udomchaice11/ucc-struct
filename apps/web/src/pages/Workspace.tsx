@@ -4,7 +4,7 @@ import {
   PanelTop, Pencil, Play, Redo2, Ruler, Save, Scissors, Sparkles, Square, SquareDashed, SquareStack, Sun, Trash2, Undo2, Unlink, Upload, Wand2, X,
 } from 'lucide-react';
 import {
-  applyOps, memberExtreme, memberStations, CONCRETE_DESIGN_CODES, defaultBuilding, designAll, emptyBuilding, findBay, floorModel, generateBuilding, io, normalizeParams, panelEdgeLoads,
+  applyOps, memberExtreme, memberStations, CONCRETE_DESIGN_CODES, defaultBuilding, designAll, emptyBuilding, canMeshSlab, findBay, findSlabGridBay, floorModel, generateBuilding, io, normalizeParams, panelEdgeLoads,
   type AnalysisLocation, type BeamDesign, type BuildingParams, type LinearSolver, type ConcreteDesignCode, type DesignSummary, type Model, type Op, type Status,
 } from '@udomstr/solver';
 import { api, type Backend, type User } from '../api';
@@ -25,6 +25,7 @@ import OpDialog, { type DialogKind } from '../components/OpDialog';
 import { AnalysisPanel, BenchPanel, DesignPanel, GroupsPanel, LoadsPanel, MaterialsPanel, ModelPanel, ModulesPanel } from '../components/Panels';
 import Report from '../components/Report';
 import ResultsDock, { type DisplacementAxis, type ResultLayer, type ResultSource } from '../components/ResultsDock';
+import ShellResults, { type ShellComponent } from '../components/ShellResults';
 import SeismicRegulation from '../components/SeismicRegulation';
 import { SlabFields, ptScope } from '../components/SlabFields';
 import { continuousBeamLine } from '../lib/beamPattern';
@@ -54,7 +55,7 @@ import { UNIT_SYS, unitOf, type UnitSys } from '../lib/units';
 
 const WindCfd = lazy(() => import('../components/WindCfd'));
 
-type Form = 'replicate' | 'beamGroups' | 'tables' | 'runCases' | 'snap' | 'diaphragm' | 'foundations' | 'modelCheck' | 'runLog' | 'designCode' | 'massSource' | 'modal' | 'spectrum' | 'spectrumSettings' | 'ptLayout' | 'memberLoads' | 'lateral' | 'windCfd' | 'roof' | 'loadDefinitions' | 'memberName' | 'reactions' | 'model' | 'grid' | 'materials' | 'sections' | 'loads' | 'groups' | 'analysis' | 'bench' | 'modules' | 'shortcuts' | 'about' | 'plans' | 'checks' | 'ai' | 'slabs' | 'start' | 'seismicRegulation';
+type Form = 'replicate' | 'beamGroups' | 'tables' | 'runCases' | 'snap' | 'diaphragm' | 'foundations' | 'modelCheck' | 'runLog' | 'designCode' | 'massSource' | 'modal' | 'spectrum' | 'spectrumSettings' | 'shellResults' | 'ptLayout' | 'memberLoads' | 'lateral' | 'windCfd' | 'roof' | 'loadDefinitions' | 'memberName' | 'reactions' | 'model' | 'grid' | 'materials' | 'sections' | 'loads' | 'groups' | 'analysis' | 'bench' | 'modules' | 'shortcuts' | 'about' | 'plans' | 'checks' | 'ai' | 'slabs' | 'start' | 'seismicRegulation';
 type Pane = 0 | 1;
 type PaneDisplay = { display: Display; displacement?: DisplacementAxis; choice: { source: ResultSource; id: string } };
 const freshPane = (): PaneDisplay => ({ display: 'none', choice: { source: 'combo', id: 'U2' } });
@@ -130,6 +131,11 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
   const [densities, setDensities] = useState<[LabelDensity, LabelDensity]>(['auto', 'auto']);
   const labelDensity = densities[active];
   const setLabelDensity = (value: LabelDensity) => setDensities((state) => changePane(state, active, value));
+  const [shellMesh, setShellMesh] = useState(false);
+  const [shellSize, setShellSize] = useState(1);
+  const [shellWinkler, setShellWinkler] = useState(0);
+  const [shellRefine, setShellRefine] = useState(true);
+  const [shellComponent, setShellComponent] = useState<ShellComponent>('M11');
   const [slabDraw, setSlabDraw] = useState<SlabDraw>({ type: 'two-way', t: 0.12, sdl: 0, ll: 0 });
   const [serverAi, setServerAi] = useState(false);
   const [paneDisplays, setPaneDisplays] = useState<[PaneDisplay, PaneDisplay]>(() => [freshPane(), freshPane()]);
@@ -246,20 +252,27 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
   const [runCases, setRunCases] = useState<string[] | null>(null);
   const [linearSolver, setLinearSolver] = useState<LinearSolver>('skyline');
   const [modalCount, setModalCount] = useState(0);
+  const [secondOrderKey, setSecondOrderKey] = useState('');
   const [modeIndex, setModeIndex] = useState(0);
   const [modalPlaying, setModalPlaying] = useState(false);
   const modesToRun = runDim === 'XY' ? 0 : modalCount;
   const [hadResults, setHadResults] = useState(false);
   const runModel = useMemo(() => analysisSubset(model, runCases), [model, runCases]);
+  const secondOrderChoices = runDim === '3D' && runModel.members.length ? [
+    ...runModel.cases.map((load) => ({ v: `case/${load.id}`, l: `Case · ${load.id}`, source: 'case' as const, id: load.id })),
+    ...runModel.combos.map((load) => ({ v: `combo/${load.id}`, l: `Combo · ${load.id}`, source: 'combo' as const, id: load.id })),
+  ] : [];
+  const secondOrderChoice = secondOrderChoices.find((choice) => choice.v === secondOrderKey);
   const [overlayPane, setOverlayPane] = useState<Pane>(1);
-  type RunRequest = { source: Model; input: Model; dimension: '3D' | 'XY'; solver: LinearSolver; modal?: AnalysisJob['modal'] };
+  type RunRequest = { source: Model; input: Model; dimension: '3D' | 'XY'; solver: LinearSolver; modal?: AnalysisJob['modal']; secondOrder?: AnalysisJob['secondOrder'] };
   const [requestedRun, setRequestedRun] = useState<RunRequest | null>(null);
   const [completedRun, setCompletedRun] = useState<{ request: RunRequest; reply: AnalysisReply } | null>(null);
   const [checked, setChecked] = useState<{ model: Model; errors: ModelIssue[] } | null>(null);
   const check = checked?.model === model ? checked : null;
   const [runLog, setRunLog] = useState<{ elapsed: number; message: string }[]>([]);
   const currentRun = requestedRun?.source === full && requestedRun.input === runModel && requestedRun.dimension === runDim
-    && requestedRun.solver === linearSolver && (requestedRun.modal?.count ?? 0) === modesToRun ? requestedRun : null;
+    && requestedRun.solver === linearSolver && (requestedRun.modal?.count ?? 0) === modesToRun
+    && requestedRun.secondOrder?.id === secondOrderChoice?.id && requestedRun.secondOrder?.source === secondOrderChoice?.source ? requestedRun : null;
   const resetAnalysis = () => {
     setRequestedRun(null);
     setCompletedRun(null);
@@ -290,7 +303,8 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
       count: modesToRun,
       loads: runCases ? { cases: full.cases, nodalLoads: full.nodalLoads, memberLoads: full.memberLoads, shellLoads: full.shellLoads } : undefined,
     } : undefined;
-    setRequestedRun({ source: full, input: runModel, dimension: runDim, solver: linearSolver, modal });
+    const secondOrder = secondOrderChoice ? { source: secondOrderChoice.source, id: secondOrderChoice.id } : undefined;
+    setRequestedRun({ source: full, input: runModel, dimension: runDim, solver: linearSolver, modal, secondOrder });
   };
   useEffect(() => {
     if (requestedRun && !currentRun) {
@@ -341,7 +355,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
       };
       worker.onerror = (event) => finish({ ok: false, error: event.message || 'เริ่มงานวิเคราะห์ในเบราว์เซอร์ไม่สำเร็จ' });
       worker.onmessageerror = () => finish({ ok: false, error: 'รับผลวิเคราะห์จากเบราว์เซอร์ไม่สำเร็จ' });
-      worker.postMessage({ model: currentRun.input, solver: currentRun.solver, modal: currentRun.modal } satisfies AnalysisJob);
+      worker.postMessage({ model: currentRun.input, solver: currentRun.solver, modal: currentRun.modal, secondOrder: currentRun.secondOrder } satisfies AnalysisJob);
     } catch (error) {
       finish({ ok: false, error: error instanceof Error ? error.message : String(error) });
     }
@@ -366,9 +380,11 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
   };
   const showSpectrum = () => { closeForm('runLog'); closeForm('modal'); setModalPlaying(false); openForm('spectrum'); };
   const configureSpectrum = () => { closeForm('spectrum'); openForm('spectrumSettings'); };
-  const ds = useMemo(() => (designOn && a ? designAll(model, a, designCode) : null), [designOn, a, model, designCode]);
-  const designReady = !!a && model.combos.some((item) => item.kind === 'strength') && model.combos.every((item) => !!a.combos[item.id]);
+  const ds = useMemo(() => (designOn && a && !model.shells?.length ? designAll(model, a, designCode) : null), [designOn, a, model, designCode]);
+  const hasShell = !!model.shells?.length;
+  const designReady = !hasShell && !!a && model.combos.some((item) => item.kind === 'strength') && model.combos.every((item) => !!a.combos[item.id]);
   const startDesign = () => {
+    if (hasShell) { setToast('รุ่นนี้ใช้ Shell สำหรับวิเคราะห์ · เกณฑ์ออกแบบ Shell อยู่ในเฟส 3'); return; }
     if (!a) { setToast('กด Run และรอผลวิเคราะห์ของโมเดลปัจจุบันก่อนออกแบบ'); return; }
     if (!model.combos.some((item) => item.kind === 'strength')) { setToast('กำหนด Load Combination ประเภทกำลัง แล้วตรวจและรันวิเคราะห์ใหม่'); return; }
     if (!designReady) { openForm('runCases'); setToast('เลือกกรณีโหลดให้ครบทุกชุดรวม แล้วรันวิเคราะห์ก่อนออกแบบ'); return; }
@@ -457,7 +473,17 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
     openForm('windCfd');
   };
   const goView = (v: ViewPreset, win: 0 | 1 = active) => { if (win === 1) return; setViews((p) => (win === 0 ? [v, p[1]] : [p[0], v])); setNonce((n) => (win === 0 ? [n[0] + 1, n[1]] : [n[0], n[1] + 1])); };
-  const addOp = (o: Op) => {
+  const addOp = (input: Op) => {
+    const byId = new Map(full.members.map((member) => [member.id, member]));
+    if (input.op === 'columnOnBeam' && byId.get(input.member)?.meshParent) {
+      setToast('กำหนดปลายเสาที่พิกัดจริงด้วยเครื่องมือวาดเสา');
+      return false;
+    }
+    const physical = (id: string) => byId.get(id)?.meshParent ?? id;
+    const o: Op = 'members' in input ? { ...input, members: [...new Set(input.members.map(physical))] }
+      : 'member' in input ? { ...input, member: physical(input.member) }
+        : input.op === 'merge' ? { ...input, a: physical(input.a), b: physical(input.b) } : input;
+    if (o.op === 'merge' && o.a === o.b) { setToast('ช่วง mesh ที่เลือกอยู่ในคานตัวเดียวกัน'); return false; }
     const next = [...ops, o];
     const { model: candidate, warnings: w } = applyOps(base, next);
     if (((o.op === 'addMember' || o.op === 'replicateStory') && candidate.members.length === full.members.length
@@ -546,13 +572,14 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
       return;
     }
     if (mode === 'slab') {
-      const bay = findBay(full, p[0], p[1], p[2]);
+      const mesh = shellMesh ? { size: shellSize, refine: shellRefine, winkler: shellWinkler } : undefined;
+      const bay = findBay(full, p[0], p[1], p[2]) ?? (mesh ? findSlabGridBay(full, p[0], p[1]) : null);
       if (!bay) { setToast('ไม่พบคานล้อมรอบจุดนี้ คลิกภายในช่องที่มีคานครบ 4 ด้านในหน้าต่างแปลน'); return; }
       const dup = (full.meta?.slabs ?? []).some((s) => Math.abs(s.z - p[2]) < 1e-6 && s.x0 < bay.x1 - 1e-3 && s.x1 > bay.x0 + 1e-3 && s.y0 < bay.y1 - 1e-3 && s.y1 > bay.y0 + 1e-3);
       if (dup) { setToast('ช่องนี้มีพื้นอยู่แล้ว ลบได้ที่ Define › พื้น'); return; }
       const { missing } = panelEdgeLoads(full, { ...bay, z: p[2], type: slabDraw.type }, 1, '', '');
-      if (missing.length) { setToast(`ขอบรับโหลด ${missing.join(', ')} ไม่มีคานรองรับครบ`); return; }
-      addOp({ op: 'slab', ...bay, z: p[2], ...slabDraw });
+      if (missing.length && !mesh) { setToast(`ขอบรับโหลด ${missing.join(', ')} ไม่มีคานรองรับครบ`); return; }
+      addOp({ op: 'slab', ...bay, z: p[2], ...slabDraw, mesh });
       return;
     }
     if (mode === 'column') {
@@ -589,11 +616,13 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
   const sharedSpring = firstSpring && springAssignments?.every((spring) => firstSpring.every((k, i) => k === (spring?.[i] ?? 0))) ? firstSpring : undefined;
   const slabsOnLevel = () => {
     const gx = full.meta?.gridX ?? [], gy = full.meta?.gridY ?? [];
+    const mesh = shellMesh ? { size: shellSize, refine: shellRefine, winkler: shellWinkler } : undefined;
     const out: Op[] = [];
     const have = (b: { x0: number; x1: number; y0: number; y1: number }) => [...(full.meta?.slabs ?? []), ...out.map((o) => o as Extract<Op, { op: 'slab' }>)].some((s) => Math.abs(s.z - pz) < 1e-6 && s.x0 < b.x1 - 1e-3 && s.x1 > b.x0 + 1e-3 && s.y0 < b.y1 - 1e-3 && s.y1 > b.y0 + 1e-3);
     for (let i = 0; i < gx.length - 1; i++) for (let j = 0; j < gy.length - 1; j++) {
-      const bay = findBay(full, (gx[i].x + gx[i + 1].x) / 2, (gy[j].y + gy[j + 1].y) / 2, pz);
-      if (bay && !have(bay)) out.push({ op: 'slab', ...bay, z: pz, ...slabDraw });
+      const x = (gx[i].x + gx[i + 1].x) / 2, y = (gy[j].y + gy[j + 1].y) / 2;
+      const bay = findBay(full, x, y, pz) ?? (mesh ? findSlabGridBay(full, x, y) : null);
+      if (bay && !have(bay)) out.push({ op: 'slab', ...bay, z: pz, ...slabDraw, mesh });
     }
     if (!out.length) { setToast('ทุกช่องของชั้นนี้มีพื้นแล้ว หรือไม่มีคานล้อมครบ'); return; }
     setOps([...ops, ...out]);
@@ -633,6 +662,9 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
   const fname = safeName(full.name);
   const exportAs = (kind: string) => {
     try {
+      if (['s2k', 'b2k', 'e2k', 'mgt', 'mct'].includes(kind) && full.shells?.length) {
+        throw new Error('รูปแบบนี้ยังส่งออก Shell จาก UCC ไม่ได้');
+      }
       if (['s2k', 'b2k', 'e2k', 'mgt', 'mct'].includes(kind) && full.supports.some((support) => support.spring?.some((k) => k > 0))) {
         throw new Error('ตัวส่งออกรูปแบบนี้ยังไม่รองรับความแข็งสปริงจุดต่อ บันทึกโปรเจกต์ใน UCC เพื่อเก็บโมเดลพร้อมสปริง');
       }
@@ -664,6 +696,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
 
   /** Hands design-group envelopes and the selected members' demands to the member design module. */
   const sendToDesign = async () => {
+    if (full.shells?.length) { setToast('ใช้ผล Shell ผ่านหน้าผลวิเคราะห์ของโมเดล'); return; }
     if (!await storage.save()) { setToast('ลองบันทึกก่อนเปิดโมดูลออกแบบ'); return; }
     const mat = full.materials[0];
     const fc = mat?.fc ?? 24, fy = mat?.fy ?? 390, fys = mat?.fys ?? 235;
@@ -926,6 +959,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
       { label: 'เลือก Load Cases ที่จะรัน…', disabled: analysisPending, run: () => openForm('runCases') },
       { label: 'รันวิเคราะห์', icon: <Play size={14} />, run: runAnalysis, disabled: analysisPending },
       { label: 'Run Log…', run: () => openForm('runLog'), disabled: !runLog.length },
+      { label: 'ผล Shell · M11, M22, Mmax…', run: () => openForm('shellResults'), disabled: !hasShell },
       { label: 'คาบและรูปโหมด (Modal)…', run: showModal, disabled: !a?.modal },
       { label: 'Response Spectrum · มยผ. 1301/1302-61…', run: showSpectrum },
       { sep: true },
@@ -1023,6 +1057,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
     return <Viewport model={full} result={value} display={pane.display} scale={scales[win]} selected={selected} labelDensity={densities[win]} onSelect={onPick} view={win === 1 ? 'top' : views[win]} units={units}
       modalShape={win === 0 && forms.includes('modal') ? a?.modal?.modes[modeIndex]?.displacement : undefined} modalPlaying={win === 0 && forms.includes('modal') && modalPlaying}
       lateralCase={overlay && forms.includes('lateral') ? lateralCase : undefined} displacement={pane.display === 'none' ? pane.displacement : undefined}
+      shellComponent={forms.includes('shellResults') ? shellComponent : undefined} shellResult={forms.includes('shellResults') ? result : undefined}
       resultModel={model} slabGrid={paneGrid[win]} isolate={isolated[win]} zoomSelection={zoom[win]}
       appliedCase={overlay && forms.includes('memberLoads') && showAppliedLoads ? appliedCaseId : undefined} appliedMode={appliedMode}
       reactionView={overlay && forms.includes('reactions') ? reactionView : undefined} viewNonce={nonce[win]}
@@ -1315,6 +1350,9 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
         {!xy && <SelectField<number> label="จำนวนโหมด (Modal)" value={modalCount} onChange={setModalCount} disabled={analysisPending}
           options={[{ v: 0, l: 'วิเคราะห์สถิต' }, { v: 3, l: 'สถิต + 3 โหมด' }, { v: 6, l: 'สถิต + 6 โหมด' }, { v: 12, l: 'สถิต + 12 โหมด' }, { v: 24, l: 'สถิต + 24 โหมด' }]} />}
         {!xy && modalCount > 0 && <button className="btn" onClick={() => openForm('massSource')}>ดู Mass Source</button>}
+        {!!secondOrderChoices.length && <SelectField label="วิเคราะห์อันดับสอง P-Δ/P-δ" value={secondOrderChoice?.v ?? ''} onChange={setSecondOrderKey} disabled={analysisPending}
+          options={[{ v: '', l: 'อันดับหนึ่งทุกกรณี' }, ...secondOrderChoices]} />}
+        {secondOrderChoice && <p className="dim">ผลอันดับสองใช้เฉพาะ {secondOrderChoice.l} โปรแกรมคำนวณชุดรวมที่เลือกพร้อมกันและแสดงการลู่เข้าใน Run Log</p>}
         <button className="btn" disabled={analysisPending} onClick={() => openForm('runCases')}>Load Cases ที่จะรัน ({runModel.cases.length}/{model.cases.length})</button>
         <p>{xy ? 'พื้น XY' : 'โครง 3D'} · {model.nodes.length} จุดต่อ · {model.members.length} ชิ้นส่วน · {model.supports.length} จุดรองรับ</p>
         {!check ? <p className="warn">โมเดลหรือระนาบวิเคราะห์เปลี่ยนแล้ว กดตรวจอีกครั้ง</p>
@@ -1325,6 +1363,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
       {forms.includes('runLog') && <FloatWin title="Run Log · บันทึกการวิเคราะห์" onClose={() => closeForm('runLog')} x={110} y={130} width={560}
         footer={<>{analysisPending && <button className="btn" onClick={stopAnalysis}>ยกเลิกรอบนี้</button>}{a?.modal && <button className="btn btn-primary" onClick={showModal}>ดูคาบและรูปโหมด</button>}<button className="btn" onClick={() => closeForm('runLog')}>ปิดบันทึก</button></>}>
         <p role="status" className={analysisError ? 'err' : ''}>{analysisPending ? 'กำลังวิเคราะห์' : analysisError ? 'วิเคราะห์ไม่ได้' : a ? 'วิเคราะห์เสร็จ' : 'บันทึกจากรอบล่าสุด'}</p>
+        {a?.secondOrder && <p className="num">{a.secondOrder.id} · P-Δ/P-δ ลู่เข้าที่รอบ {a.secondOrder.iterations}</p>}
         {reply?.ok === false && reply.location && <button className="btn" onClick={() => focusAnalysisLocation(reply.location!)}>ซูมไปตำแหน่งที่ตรวจพบ</button>}
         <ol className="run-log" role="log" aria-label="ขั้นตอนจากตัวคำนวณ">
           {runLog.map((entry, index) => <li key={index}><span>{fmt(entry.elapsed / 1000, 2)} s</span>{entry.message}</li>)}
@@ -1358,11 +1397,12 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
         <SeismicFields p={params} set={set} spectrumOnly />
       </FloatWin>}
       {forms.includes('designCode') && <FloatWin title="ตั้งค่ามาตรฐานออกแบบ" onClose={() => closeForm('designCode')} width={410} x={130} y={120}
-        footer={<button className="btn btn-primary" disabled={!a} onClick={startDesign}>รันออกแบบ</button>}>
+        footer={<button className="btn btn-primary" disabled={!a || hasShell} onClick={startDesign}>รันออกแบบ</button>}>
         <SelectField<ConcreteDesignCode> label="มาตรฐานออกแบบคอนกรีต" value={designCode} onChange={(code) => {
           setDesignCode(code); setDesignOn(false); setReport(false);
         }} options={[{ v: 'eit', l: CONCRETE_DESIGN_CODES.eit }, { v: 'aci', l: CONCRETE_DESIGN_CODES.aci }]} />
-        {a && !designReady && <p className="warn">เลือกกรณีโหลดของชุดออกแบบให้ครบใน Analyze › เลือก Load Cases ที่จะรัน</p>}
+        {hasShell && <p>รุ่นนี้แสดงผลวิเคราะห์ Shell การตรวจหน้าตัดและเหล็กเสริมอยู่ในเฟส 3</p>}
+        {a && !hasShell && !designReady && <p className="warn">เลือกกรณีโหลดของชุดออกแบบให้ครบใน Analyze › เลือก Load Cases ที่จะรัน</p>}
         <p className="dim">ใช้ชุดรวมน้ำหนักของโมเดล การตรวจแรงเฉือนพื้นทางเดียวแบบ ACI 318-19 ใช้ผลของขนาดและอัตราส่วนเหล็กเสริม</p>
       </FloatWin>}
       {forms.includes('massSource') && <FloatWin title="Mass Source" onClose={() => closeForm('massSource')} x={100} y={108} width={510}>
@@ -1433,13 +1473,20 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
       {forms.includes('ai') && <FloatWin title="ผู้ช่วย AI · Gemini" onClose={() => closeForm('ai')} x={Math.max(60, window.innerWidth - 560)} y={110} width={480}>
         <AiPanel backend={backend} serverAi={serverAi} params={params} model={full} imported={!!imported} onApply={applyAi} />
       </FloatWin>}
+      {forms.includes('shellResults') && hasShell && <FloatWin title="ผล Shell" centered width={440} onClose={() => closeForm('shellResults')}>
+        <ShellResults model={model} result={result} component={shellComponent} onComponent={setShellComponent} units={units} />
+      </FloatWin>}
       {forms.includes('slabs') && <FloatWin title={`พื้น · ชั้น ${storyName}`} onClose={() => closeForm('slabs')} x={110} y={120} width={460}>
         {!imported && !manual && <details>
           <summary>ระบบพื้นของโมเดลตั้งต้นทุกชั้น</summary>
           <SlabFields slab={params.slab} onChange={(slab) => set('slab', slab)} />
         </details>}
         <Seg<SlabDraw['type']> label="ชนิดพื้นที่จะวาด" value={slabDraw.type} onChange={(v) => setSlabDraw({ ...slabDraw, type: v })} options={[{ v: 'two-way', l: 'สองทาง' }, { v: 'one-way-x', l: 'ทางเดียว X' }, { v: 'one-way-y', l: 'ทางเดียว Y' }, { v: 'post-tensioned', l: 'โพสเทนชัน (PT)' }]} />
-        {slabDraw.type === 'post-tensioned' && <p className="warn">{ptScope}</p>}
+        {slabDraw.type === 'post-tensioned' && !shellMesh && <p className="dim">{ptScope}</p>}
+        <label><input type="checkbox" checked={shellMesh} onChange={(e) => { setShellMesh(e.target.checked); if (e.target.checked && slabDraw.type.startsWith('one-way')) setSlabDraw({ ...slabDraw, type: 'two-way' }); }} /> วาดเป็น Shell MITC4</label>
+        <NumField label="ขนาด Shell mesh สูงสุด" unit="m" value={shellSize} min={0.15} max={10} onChange={setShellSize} />
+        <NumField label="ความแข็งดิน Winkler (0 = อิสระ)" unit="kN/m³" value={shellWinkler} min={0} max={1e9} onChange={setShellWinkler} />
+        <label><input type="checkbox" checked={shellRefine} onChange={(e) => setShellRefine(e.target.checked)} /> เพิ่มความละเอียดรอบหัวเสา</label>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3,minmax(0,1fr))', gap: 8 }}>
           <NumField label="หนา" unit="m" value={slabDraw.t} min={0.05} max={1} onChange={(v) => setSlabDraw({ ...slabDraw, t: v })} />
           <NumField label="SDL" unit="kN/m²" value={slabDraw.sdl} min={0} max={50} onChange={(v) => setSlabDraw({ ...slabDraw, sdl: v })} />
@@ -1456,13 +1503,15 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
               <td className="num">{sl.id}</td><td>{{ 'two-way': 'สองทาง', 'one-way-x': '1 ทาง X', 'one-way-y': '1 ทาง Y', plank: 'แผ่นสำเร็จ', cantilever: 'ยื่น', 'post-tensioned': 'โพสเทนชัน (PT)' }[sl.type]}</td>
               <td className="r num">{fmt(sl.x1 - sl.x0, 2)}×{fmt(sl.y1 - sl.y0, 2)}</td><td className="r num">{fmt(sl.thickness * 100, 0)} cm</td><td className="r num">{fmt(sl.live, 2)}</td>
               <td className="r">
+                {canMeshSlab(sl, shellSize) && <button className="btn" aria-label={`ตั้ง Shell mesh ${sl.id}`} onClick={() => addOp({ op: 'slabMesh', ids: [sl.id], mesh: { size: shellSize, refine: shellRefine, winkler: shellWinkler } })}>{sl.mesh ? 'ปรับ mesh' : 'Shell'}</button>}
+                {sl.mesh && <button className="btn" aria-label={`เอา Shell mesh ${sl.id} ออก`} onClick={() => addOp({ op: 'slabMesh', ids: [sl.id], mesh: null })}>ถอด mesh</button>}
                 {sl.type === 'post-tensioned' && <button className="btn" onClick={() => { setPtTarget(sl.id); closeForm('slabs'); openForm('ptLayout'); }}>ผัง PT</button>}
                 {sl.type !== 'cantilever' && <button className="btn" title="ใช้ชนิด ความหนา และโหลดที่ตั้งไว้ด้านบนกับแผงนี้" onClick={() => addOp({ op: 'slab', replaceId: sl.id, x0: sl.x0, x1: sl.x1, y0: sl.y0, y1: sl.y1, z: sl.z, ...slabDraw })}>ใช้ค่าพื้น</button>}
                 <button className="icon-btn" style={{ width: 26, height: 26 }} onClick={() => addOp({ op: 'slabDelete', ids: [sl.id] })} aria-label={`ลบพื้น ${sl.id}`}><Trash2 size={14} /></button></td>
             </tr>
           ))}</tbody>
         </table>
-        <p className="dim" style={{ margin: 0, fontSize: 12.5 }}>น้ำหนักพื้น (24·t + SDL และ LL) ถ่ายลงคานรอบแผงด้วยเส้น 45° · พื้นสองทางเป็นสามเหลี่ยม/สี่เหลี่ยมคางหมู · ทางเดียวลงคานสองด้านตามทิศช่วง · ออกแบบเหล็กพื้นได้ที่ ออกแบบ › ผลออกแบบ</p>
+        <p className="dim" style={{ margin: 0, fontSize: 12.5 }}>พื้น Shell รับแรงตามพื้นที่และใช้จุดต่อร่วมกับคานและเสา พื้นวิธีเดิมส่งโหลดไปยังคานขอบ</p>
       </FloatWin>}
       {forms.includes('start') && !wizard && <FloatWin title="เริ่มต้นใช้งาน UCC STRUCT" onClose={() => closeForm('start')} x={Math.max(60, window.innerWidth / 2 - 250)} y={110} width={500}
         footer={<button className="btn btn-primary" onClick={() => closeForm('start')}>ปิดคู่มือ</button>}>

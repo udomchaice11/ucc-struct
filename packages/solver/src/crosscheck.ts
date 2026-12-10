@@ -57,7 +57,7 @@ export function appliedTotals(model: Model, caseId: string): [number, number, nu
       ((bx - dx) * cy - (by - dy) * cx) / 2,
     ];
     shellAreas.set(shell.id, area);
-    if (lc?.selfWeight) out[2] -= lc.selfWeight * lk.material.get(shell.material)!.gamma * shell.thickness * Math.hypot(...area);
+    if (lc?.selfWeight && shell.selfWeight !== false) out[2] -= lc.selfWeight * lk.material.get(shell.material)!.gamma * shell.thickness * Math.hypot(...area);
   }
   for (const load of model.shellLoads ?? []) {
     const area = shellAreas.get(load.shell);
@@ -77,6 +77,7 @@ export function equilibriumChecks(model: Model, a: AnalysisResult): CheckRow[] {
     const app = appliedTotals(model, c.id);
     const reac = [0, 0, 0];
     for (const v of Object.values(r.reactions)) for (let k = 0; k < 3; k++) reac[k] += v[k];
+    for (const v of Object.values(r.groundReactions ?? {})) for (let k = 0; k < 3; k++) reac[k] += v[k];
     (['FX', 'FY', 'FZ'] as const).forEach((n, k) => {
       if (Math.abs(app[k]) < 1e-6 && Math.abs(reac[k]) < 1e-6) return;
       const d = pct(-app[k], reac[k]);

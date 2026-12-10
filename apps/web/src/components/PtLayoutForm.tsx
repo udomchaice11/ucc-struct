@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { panelPtLoads, validPtProfile, type Model, type PtSlabLayout, type SlabPanel } from '@udomstr/solver';
+import { panelPtLoads, panelPtShellLoads, validPtProfile, type Model, type PtSlabLayout, type SlabPanel } from '@udomstr/solver';
 import { fmt } from '../lib/format';
 import TendonProfile from './TendonProfile';
 import { NumField, SelectField, Toggle } from './Fields';
@@ -18,12 +18,12 @@ export default function PtLayoutForm({ model, panel, onApply }: { model: Model; 
     ...previous, [key]: { ...previous[key]!, [axis]: v },
   }));
   const valid = [layout.drop, layout.capital].every((item) => !item || [item.x, item.y, item.depth].every((value) => value > 0))
-    && (system !== 'band-beam' || !!layout.bandBeam && layout.bandBeam.width > 0 && layout.bandBeam.depth > 0)
+    && (system !== 'band-beam' || !!layout.bandBeam && layout.bandBeam.width > 0 && layout.bandBeam.depth > panel.thickness)
     && [layout.x, layout.y].every((axis) => Number.isInteger(axis.tendons) && (axis.tendons === 0 || axis.force > 0)
       && (!axis.profile || validPtProfile(axis.profile, panel.thickness)));
-  const transfer = layout.applyFrameLoads && valid ? panelPtLoads(model, { ...panel, pt: layout }) : null;
+  const transfer = layout.applyFrameLoads && valid ? (panel.mesh ? panelPtShellLoads : panelPtLoads)(model, { ...panel, pt: layout }) : null;
   return <>
-    <p className="warn">ผัง PT ไม่สร้าง shell หรือหน้าตัดแปรผัน คำนวณแรงสมมูลแบบประมาณได้เฉพาะโครงคาน–เสารอบแผง ผลนี้ยังใช้ตรวจ punching shear หรือออกแบบเหล็กเสริมไม่ได้</p>
+    <p className="dim">{panel.mesh ? 'ผังนี้ใช้ Shell MITC4 แผงหนาพิเศษใช้ความหนาและเยื้องแกนตามรูปทรงที่ตั้ง' : 'ผังนี้ส่งแรงไปยังโครงคาน–เสาขอบแผง ใช้ Shell mesh จากหน้าพื้นสำหรับการถ่ายแรงเข้าแผงโดยตรง'}</p>
     <SelectField label="ระบบพื้น PT" value={system} options={[
       { v: 'flat-plate', l: 'Flat plate' }, { v: 'flat-slab', l: 'Flat slab' }, { v: 'band-beam', l: 'Band beam' },
     ]} onChange={(value) => setLayout({ ...layout, system: value, drop: undefined, capital: undefined, bandBeam: value === 'band-beam' ? { width: 0, depth: 0 } : undefined })} />
@@ -42,13 +42,15 @@ export default function PtLayoutForm({ model, panel, onApply }: { model: Model; 
       <TendonProfile axis={axis === 'x' ? 'X' : 'Y'} span={axis === 'x' ? panel.x1 - panel.x0 : panel.y1 - panel.y0} thickness={panel.thickness}
         profile={layout[axis].profile} onChange={(profile) => setLayout({ ...layout, [axis]: { ...layout[axis], profile } })} />
     </fieldset>)}
-    <Toggle label="ส่งแรงสมมูลจากลวดเข้าจุดต่อคาน–เสา (Load Case PT)" checked={!!layout.applyFrameLoads}
+    <Toggle label={`ส่งแรงสมมูลจากลวดเข้า${panel.mesh ? ' Shell' : 'จุดต่อคาน–เสา'} (Load Case PT)`} checked={!!layout.applyFrameLoads}
       onChange={(applyFrameLoads) => setLayout({ ...layout, applyFrameLoads })} />
-    {layout.applyFrameLoads && <p className="dim">ใช้แรงประสิทธิผลคงที่และช่วงลวดเส้นตรง แบ่งแรงไปยังคานขอบคู่ขนานข้างละเท่ากัน รัน 3D แล้วเลือก PT เพื่อดูแรงในเสา หากต้องการใช้ในชุดโหลด ให้กำหนดชุดโหลดและตัวคูณเอง</p>}
+    {layout.applyFrameLoads && <p className="dim">ใช้แรงประสิทธิผลคงที่และช่วงลวดเส้นตรง {panel.mesh ? 'วางลวด Banded ที่แนวกลางแถบ วางลวด Uniform ตามระยะเท่า ๆ กัน' : 'แบ่งแรงไปยังคานขอบคู่ขนานข้างละเท่ากัน'} รัน 3D แล้วเลือก PT</p>}
     {transfer?.error && <p className="err" role="alert">{transfer.error}</p>}
-    {!!transfer?.loads.length && <table className="table"><thead><tr><th>จุดต่อเสา</th><th>FX (kN)</th><th>FY (kN)</th><th>FZ (kN)</th><th>MX (kN·m)</th><th>MY (kN·m)</th></tr></thead>
-      <tbody>{transfer.loads.map((load) => <tr key={load.node}><td>{load.node}</td>{load.F.slice(0, 5).map((value, i) => <td key={i}>{fmt(value)}</td>)}</tr>)}</tbody>
-    </table>}
+    {!!transfer?.loads.length && <details><summary>แรงสมมูลที่ {transfer.loads.length} จุดต่อ</summary>
+      <table className="table"><thead><tr><th>จุดต่อ</th><th>FX (kN)</th><th>FY (kN)</th><th>FZ (kN)</th><th>MX (kN·m)</th><th>MY (kN·m)</th></tr></thead>
+        <tbody>{transfer.loads.map((load) => <tr key={load.node}><td>{load.node}</td>{load.F.slice(0, 5).map((value, i) => <td key={i}>{fmt(value)}</td>)}</tr>)}</tbody>
+      </table>
+    </details>}
     <button className="btn btn-primary" disabled={!valid || !!transfer?.error} onClick={() => onApply(layout)}>บันทึกผัง PT</button>
   </>;
 }

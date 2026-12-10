@@ -65,6 +65,24 @@ describe('bilateral joint springs', () => {
     expect(result.dia.D.rz).toBeCloseTo(0, 11);
   });
 
+  it('condenses four pile springs into translation and rocking and restores restraints when removed', () => {
+    const base = singleBeam();
+    base.supports = [{ node: 'A', fix: [...fixed] }];
+    base.nodalLoads = [{ node: 'A', case: 'P', F: [0, 0, -400, 120, -90, 0] }];
+    const value = { node: 'A', count: 4, diameter: 0.3, spacing: 2, thickness: 0.6, pileLength: 10, pileAxialStiffness: 10000 };
+    const { model, warnings } = applyOps(base, [{ op: 'foundation', node: 'A', value }]);
+    expect(warnings).toEqual([]);
+    expect(model.supports[0].spring).toEqual([0, 0, 40000, 40000, 40000, 0]);
+    expect(model.supports[0].fix).toEqual([true, true, false, false, false, true]);
+    const r = analyze(model).cases.P;
+    expect(r.disp[2]).toBeCloseTo(-0.01, 12);
+    expect(r.disp[3]).toBeCloseTo(120 / 40000, 12);
+    expect(r.disp[4]).toBeCloseTo(-90 / 40000, 12);
+    const removed = applyOps(base, [{ op: 'foundation', node: 'A', value }, { op: 'foundation', node: 'A', value: null }]).model;
+    expect(removed.supports[0].fix).toEqual(fixed);
+    expect(removed.supports[0].spring).toBeUndefined();
+  });
+
   it('rejects negative stiffness at the named joint', () => {
     const model = singleBeam();
     model.supports = [{ node: 'A', fix: [...free], spring: [0, 0, -5, 0, 0, 0] }];

@@ -3,6 +3,8 @@ import { rectSection, sectionName } from './generate';
 import { applyPtFrameLoads } from './ptLoads';
 import { validPtProfile } from './ptProfile';
 import { applyMassSource } from './massSource';
+import { pileGroupAxialSprings } from './foundationLoads';
+import { canMeshSlab, meshSlabs } from './meshSlabs';
 import { panelEdgeLoads, slabLoadForCase } from './slabs';
 import { cfdWindCaseId, cfdWindLoads, type CfdWindDirection, type CfdWindSummary } from './windCfd';
 import type { Combo, DOF6, Fix6, FoundationAssignment, Group, LoadCase, MemberDef, MemberLoad, Model, NodeDef, PtSlabLayout, SlabPanel } from './types';
@@ -47,7 +49,8 @@ export type Op =
   | { op: 'support'; nodes: string[]; fix: Fix6 | null }
   | { op: 'jointSpring'; nodes: string[]; stiffness: DOF6 }
   /** Slab panel on level z; its weight, SDL and LL go to the edge beams (kN/m², thickness m) */
-  | { op: 'slab'; id?: string; replaceId?: string; x0: number; y0: number; x1: number; y1: number; z: number; type: 'two-way' | 'one-way-x' | 'one-way-y' | 'post-tensioned'; t: number; sdl: number; ll: number }
+  | { op: 'slab'; id?: string; replaceId?: string; x0: number; y0: number; x1: number; y1: number; z: number; type: 'two-way' | 'one-way-x' | 'one-way-y' | 'post-tensioned'; t: number; sdl: number; ll: number; mesh?: SlabPanel['mesh'] }
+  | { op: 'slabMesh'; ids: string[]; mesh: NonNullable<SlabPanel['mesh']> | null }
   | { op: 'slabDelete'; ids: string[] }
   | { op: 'replicateStory'; members: string[]; from: number; to: number; loads: boolean; slabs: boolean };
 
@@ -373,6 +376,7 @@ export function applyOps(base: Model, ops: Op[]): { model: Model; warnings: stri
         if (value && (!m.supports.some((support) => support.node === o.node && (support.fix[2] || (support.spring?.[2] ?? 0) > 0)) || value.node !== o.node
           || !Number.isInteger(value.count) || value.count < 1 || value.count > 9
           || [value.diameter, value.spacing, value.thickness, value.pileLength].some((number) => !Number.isFinite(number) || number <= 0)
+          || !Number.isFinite(value.pileAxialStiffness ?? 0) || (value.pileAxialStiffness ?? 0) < 0
           || (value.count > 1 && value.spacing < value.diameter))) {
           warnings.push(`ฐาน ${o.node}: ตรวจจุดรองรับ จำนวน ขนาด และระยะเข็ม`);
           break;
@@ -571,8 +575,12 @@ export function applyOps(base: Model, ops: Op[]): { model: Model; warnings: stri
           warnings.push(`พื้น ${id}: ความหนาใหม่ไม่ครอบคลุม Profile ลวดเดิม กรุณาแก้ระดับลวดก่อน`);
           break;
         }
+        const panel: SlabPanel = { id, story, x0, y0, x1, y1, z: geometry.z, type: o.type, thickness: o.t, dead: 24 * o.t + o.sdl, live: o.ll, sdl: o.sdl, cases: cs, extraLoads: previous?.extraLoads, pt: o.type === 'post-tensioned' ? previous?.pt : undefined, continuous: [false, false, false, false], mesh: o.mesh ?? previous?.mesh };
+        if (panel.mesh && !canMeshSlab(panel, panel.mesh.size)) {
+          warnings.push(`พื้น ${id}: Shell รองรับพื้นสองทาง พื้น PT และพื้นยื่น`);
+          break;
+        }
         if (previous) m.memberLoads = m.memberLoads.filter((load) => load.src !== previous.id);
-        const panel: SlabPanel = { id, story, x0, y0, x1, y1, z: geometry.z, type: o.type, thickness: o.t, dead: 24 * o.t + o.sdl, live: o.ll, sdl: o.sdl, cases: cs, extraLoads: previous?.extraLoads, pt: o.type === 'post-tensioned' ? previous?.pt : undefined, continuous: [false, false, false, false] };
         const missing = new Set<string>();
         for (const [q, c] of [[24 * o.t, cs.dead], [o.sdl, cs.sdl], [o.ll, cs.live]] as [number, string][]) {
           if (!(q > 0)) continue;
@@ -585,9 +593,20 @@ export function applyOps(base: Model, ops: Op[]): { model: Model; warnings: stri
           m.memberLoads.push(...entry.loads.map((load) => ({ ...load, assignment: 'slab' as const })));
           entry.missing.forEach((edge) => missing.add(edge));
         }
-        if (missing.size) warnings.push(`พื้น ${id}: ขอบ ${[...missing].join(', ')} ไม่มีคานรองรับครบ น้ำหนักส่วนนั้นไม่ถูกถ่ายลงโครงสร้าง`);
+        if (missing.size && !panel.mesh) warnings.push(`พื้น ${id}: ขอบ ${[...missing].join(', ')} ไม่มีคานรองรับครบ น้ำหนักส่วนนั้นไม่ถูกถ่ายลงโครงสร้าง`);
         markSlabContinuity(panel, slabs);
         m.meta = { ...m.meta, slabs: [...slabs, panel] };
+        break;
+      }
+      case 'slabMesh': {
+        const ids = new Set(o.ids);
+        const slabs = m.meta?.slabs ?? [];
+        const targets = slabs.filter((panel) => ids.has(panel.id));
+        if (targets.length !== ids.size || (o.mesh && targets.some((panel) => !canMeshSlab(panel, o.mesh!.size)))) {
+          warnings.push('ตรวจชนิดพื้นและระยะ Shell mesh (0.15–10 m)');
+          break;
+        }
+        m.meta = { ...m.meta, slabs: slabs.map((panel) => ids.has(panel.id) ? { ...panel, mesh: o.mesh ?? undefined } : panel) };
         break;
       }
       case 'slabDelete': {
@@ -644,7 +663,7 @@ export function applyOps(base: Model, ops: Op[]): { model: Model; warnings: stri
           ? (panel.x1 - panel.x0 <= panel.y1 - panel.y0 ? 'one-way-x' : 'one-way-y')
           : panel.type;
         const { loads, missing } = panelEdgeLoads(m, { ...panel, type }, o.q, o.case, panel.id);
-        if (o.q && missing.length) {
+        if (o.q && missing.length && !panel.mesh) {
           warnings.push(`พื้น ${panel.id}: ขอบ ${missing.join(', ')} ไม่มีคานรับครบ จึงยังไม่ได้เปลี่ยนโหลด`);
           break;
         }
@@ -705,6 +724,24 @@ export function applyOps(base: Model, ops: Op[]): { model: Model; warnings: stri
       }
     }
   }
+  if (m.meta?.slabs?.some((panel) => panel.mesh)) {
+    const candidate = clone(m);
+    const errors = meshSlabs(candidate, (id, fractions) => splitMember(candidate, id, fractions));
+    if (errors.length) {
+      m.meta = { ...m.meta, meshErrors: errors };
+      warnings.push(...errors);
+    } else m = candidate;
+  }
+  const pileGroups = new Map((m.meta?.foundations ?? []).filter((cap) => (cap.pileAxialStiffness ?? 0) > 0).map((cap) => [cap.node, cap]));
+  if (pileGroups.size) m.supports = m.supports.map((support) => {
+    const cap = pileGroups.get(support.node);
+    if (!cap) return support;
+    const stiffness = pileGroupAxialSprings(cap);
+    const fix = [...support.fix] as Fix6;
+    const spring = [...(support.spring ?? [0, 0, 0, 0, 0, 0])] as DOF6;
+    for (const dof of [2, 3, 4]) { fix[dof] = false; spring[dof] = stiffness[dof]; }
+    return { ...support, fix, spring };
+  });
   const source = [...ops].reverse().find((item) => item.op === 'massSource');
   if (source) {
     m.meta = { ...m.meta, massFactors: source.factors ?? undefined };
@@ -783,7 +820,9 @@ export function floorModel(full: Model, z: number): Model {
     cases,
     combos: full.combos.filter((c) => Object.keys(c.factors).every((k) => caseIds.has(k))),
     analysis: { dim: 'XY' },
-    meta: { ...full.meta, cfdWind: undefined, slabs: full.meta?.slabs?.filter((slab) => Math.abs(slab.z - z) < TOL), stories: full.meta?.stories?.filter((s) => Math.abs(s.z - z) < TOL) },
+    meta: { ...full.meta, cfdWind: undefined,
+      meshErrors: full.meta?.slabs?.some((slab) => slab.mesh && Math.abs(slab.z - z) < TOL) ? ['พื้น Shell ใช้การวิเคราะห์โครง 3D'] : undefined,
+      slabs: full.meta?.slabs?.filter((slab) => Math.abs(slab.z - z) < TOL), stories: full.meta?.stories?.filter((s) => Math.abs(s.z - z) < TOL) },
   };
 }
 

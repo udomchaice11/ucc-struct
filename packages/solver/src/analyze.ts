@@ -1,8 +1,9 @@
 import { globalStiffness, localStiffness, memberAxes, memberEnds, mulT, offsetT, toGlobal, toLocal, transformK, type Vec3 } from './frame';
 import { segEquivalent } from './loads';
 import { SingularError } from './skyline';
-import { createLinearSystem, type LinearSolver, type SparseKernel, type SparseOrdering } from './linearSystem';
+import { createLinearSystem, type LinearSystem, type LinearSolver, type SparseKernel, type SparseOrdering } from './linearSystem';
 import { prepareShell } from './shell';
+import { frameWithGeometricStiffness } from './geometric';
 import { ModalConvergenceError, solveModes } from './modal';
 import type { AnalysisResult, LoadResult, MemberDef, Model, NodeDef, Seg, ShellForces } from './types';
 
@@ -217,14 +218,18 @@ export interface ModalOptions {
   loads?: Pick<Model, 'cases' | 'nodalLoads' | 'memberLoads' | 'shellLoads'>;
 }
 
+export type SecondOrderOptions = { source: 'case' | 'combo'; id: string };
+
 export interface AnalysisOptions {
   solver?: LinearSolver;
   sparseKernel?: SparseKernel;
   sparseOrder?: SparseOrdering;
   modal?: ModalOptions;
+  secondOrder?: SecondOrderOptions;
 }
 
-export function analyze(model: Model, progress?: (message: string) => void, { solver = 'skyline', sparseKernel, sparseOrder, modal }: AnalysisOptions = {}): AnalysisResult {
+export function analyze(model: Model, progress?: (message: string) => void, { solver = 'skyline', sparseKernel, sparseOrder, modal, secondOrder }: AnalysisOptions = {}): AnalysisResult {
+  if (model.meta?.meshErrors?.length) throw new ModelError(model.meta.meshErrors.join('\n'));
   const staleCfdWind = Object.entries(model.meta?.cfdWind ?? {}).find(([, item]) => item.stale);
   if (staleCfdWind) throw new ModelError(`${staleCfdWind[0]}: คำนวณ CFD ใหม่ให้ตรงกับกรอบอาคารและระดับชั้นก่อน Run`);
   if (model.meta?.lateral?.seismicInputError) throw new ModelError(model.meta.lateral.seismicInputError);
@@ -295,7 +300,7 @@ export function analyze(model: Model, progress?: (message: string) => void, { so
     const ids = joints as number[];
     try {
       const nodes = ids.map((i) => model.nodes[i]) as [NodeDef, NodeDef, NodeDef, NodeDef];
-      const element = prepareShell(nodes, material, shell.thickness);
+      const element = prepareShell(nodes, shell.selfWeight === false ? { ...material, gamma: 0 } : material, shell.thickness, shell.midOffset, shell.winkler);
       for (const i of ids) connected[i] = 1;
       shellIds.add(shell.id);
       return { id: shell.id, joints: ids, dofs: Int32Array.from({ length: 24 }, (_, i) => 6 * ids[Math.floor(i / 6)] + i % 6), ...element };
@@ -385,7 +390,7 @@ export function analyze(model: Model, progress?: (message: string) => void, { so
     }
   });
 
-  const K = createLinearSystem(solver, neq, () => {
+  const skylineProfile = () => {
     const top = new Int32Array(neq);
     for (let j = 0; j < neq; j++) top[j] = j;
     const updateProfile = (dofs: Int32Array) => {
@@ -400,9 +405,8 @@ export function analyze(model: Model, progress?: (message: string) => void, { so
       for (const q of di.eq) top[q] = Math.min(top[q], mn);
     }
     return top;
-  }, sparseKernel, sparseOrder);
-  progress?.(`ประกอบเมทริกซ์ความแข็ง K · ${neq} สมการ`);
-  const assemble = (dofs: Int32Array, stiffness: Float64Array) => {
+  };
+  const assemble = (K: LinearSystem, dofs: Int32Array, stiffness: Float64Array) => {
     const size = dofs.length;
     for (let a = 0; a < size; a++) {
       const ma = map[dofs[a]];
@@ -414,43 +418,52 @@ export function analyze(model: Model, progress?: (message: string) => void, { so
       }
     }
   };
-  for (const e of elems) assemble(e.dofs, e.kg);
-  for (const e of shells) assemble(e.dofs, e.stiffness);
-  // A spring on a diaphragm joint also contributes to the coupled master equations.
-  for (const [d, stiffness] of springs) {
-    for (const i of map[d]) for (const j of map[d]) {
+  const assembleSystem = (frames: Elem[], inactive?: ReadonlySet<number>) => {
+    const K = createLinearSystem(solver, neq, skylineProfile, sparseKernel, sparseOrder);
+    for (const e of frames) assemble(K, e.dofs, e.kg);
+    for (const e of shells) assemble(K, e.dofs, e.stiffness);
+    // Ground stiffness follows the constrained joint degrees of freedom.
+    for (const [d, stiffness] of springs) for (const i of map[d]) for (const j of map[d]) {
       if (i.eq <= j.eq) K.add(i.eq, j.eq, i.c * j.c * stiffness);
     }
-  }
-  // DOFs with no stiffness at all (e.g. a rotation where every member is released) are fixed with a unit spring
-  let kmax = 0;
-  for (let j = 0; j < neq; j++) kmax = Math.max(kmax, Math.abs(K.get(j, j)));
-  const zeroEq = new Set<number>();
-  for (let j = 0; j < neq; j++) {
-    if (Math.abs(K.get(j, j)) <= kmax * 1e-14) {
-      K.add(j, j, kmax || 1);
-      zeroEq.add(j);
+    let kmax = 0;
+    for (let j = 0; j < neq; j++) kmax = Math.max(kmax, Math.abs(K.get(j, j)));
+    const zeroEq = new Set<number>();
+    for (let j = 0; j < neq; j++) {
+      // Reuse the elastic inactive DOFs during P-Delta. A newly vanishing pivot indicates instability.
+      if (inactive ? inactive.has(j) : Math.abs(K.get(j, j)) <= kmax * 1e-14) {
+        K.add(j, j, kmax || 1);
+        zeroEq.add(j);
+      }
     }
-  }
+    return { K, zeroEq };
+  };
+  progress?.(`ประกอบเมทริกซ์ความแข็ง K · ${neq} สมการ`);
+  const elasticSystem = assembleSystem(elems);
+  const { K, zeroEq } = elasticSystem;
   if (zeroEq.size) warnings.push(`ล็อก ${zeroEq.size} องศาอิสระที่ไม่มีความแข็ง (เช่น จุดต่อที่ปลดโมเมนต์ทุกชิ้นส่วน)`);
   const kernel = solver === 'sparse' && sparseKernel ? 'wasm' : 'js';
   const ordering = solver === 'sparse' && sparseOrder ? 'amd' : 'rcm';
   const solverLabel = solver === 'skyline' ? 'Skyline' : `Sparse LDLᵀ · ${kernel === 'wasm' ? 'WASM' : 'JS'} · ${ordering.toUpperCase()}`;
   progress?.(`แยกตัวประกอบเมทริกซ์ K · ${solverLabel}`);
-  try {
-    K.factor();
-  } catch (err) {
-    if (err instanceof SingularError) {
-      const d = map.findIndex((ts) => ts.some((t) => t.eq === err.equation));
-      const di = diaInfo.find((x) => x.eq.includes(err.equation));
-      const node = d >= 0 ? model.nodes[Math.floor(d / 6)]?.id : undefined;
-      const dof = di ? ['UX', 'UY', 'RZ'][di.eq.indexOf(err.equation)] : DOF_NAMES[d % 6];
-      const where = di ? `diaphragm ${di.id}` : `จุดต่อ ${node ?? '?'}`;
-      const location = di ? { diaphragm: di.id, dof } : node ? { node, dof } : undefined;
-      throw new ModelError(`โครงสร้างไม่เสถียรที่ ${where}${dof ? ` · ${dof}` : ''} — ตรวจจุดรองรับ การปลดแรง หรือการต่อชิ้นส่วน`, location);
+  const factor = (system: LinearSystem, context = '') => {
+    try {
+      system.factor();
+    } catch (err) {
+      if (err instanceof SingularError) {
+        const d = map.findIndex((ts) => ts.some((t) => t.eq === err.equation));
+        const di = diaInfo.find((x) => x.eq.includes(err.equation));
+        const node = d >= 0 ? model.nodes[Math.floor(d / 6)]?.id : undefined;
+        const dof = di ? ['UX', 'UY', 'RZ'][di.eq.indexOf(err.equation)] : DOF_NAMES[d % 6];
+        const where = di ? `diaphragm ${di.id}` : `จุดต่อ ${node ?? '?'}`;
+        const location = di ? { diaphragm: di.id, dof } : node ? { node, dof } : undefined;
+        throw new ModelError(`${context}โครงสร้างไม่เสถียรที่ ${where}${dof ? ` · ${dof}` : ''} — ตรวจจุดรองรับ การปลดแรง หรือการต่อชิ้นส่วน`, location);
+      }
+      throw err;
     }
-    throw err;
-  }
+
+  };
+  factor(K);
 
   progress?.(`ตัวประกอบ K · ${K.size.toLocaleString('en-US')} ช่อง`);
   const modalResult = modal ? (() => {
@@ -518,16 +531,28 @@ export function analyze(model: Model, progress?: (message: string) => void, { so
       return undefined;
     }
   })() : undefined;
-  const solveCase = (caseId: string, name: string, selfWeight: number): LoadResult => {
+  const solveCase = (
+    caseId: string, name: string, selfWeight: number, system = elasticSystem, frames = elems,
+    combination?: { factors: Record<string, number>; segments: LoadResult['segs'] },
+  ): LoadResult => {
     const F = new Float64Array(ndof);
     const Pnode = new Float64Array(ndof);
     for (const l of model.nodalLoads) {
-      if (l.case !== caseId) continue;
+      const multiplier = combination ? combination.factors[l.case] ?? 0 : Number(l.case === caseId);
+      if (!multiplier) continue;
       const n = nodeIndex.get(l.node);
       if (n === undefined) throw new ModelError(`แรงที่ node: ไม่พบ node ${l.node}`);
-      for (let q = 0; q < 6; q++) { F[n * 6 + q] += l.F[q]; Pnode[n * 6 + q] += l.F[q]; }
+      for (let q = 0; q < 6; q++) { F[n * 6 + q] += multiplier * l.F[q]; Pnode[n * 6 + q] += multiplier * l.F[q]; }
     }
-    const pressures = loadsByCase.get(caseId);
+    const pressures = combination ? new Map<string, Vec3>() : loadsByCase.get(caseId);
+    if (combination && pressures) for (const [id, scale] of Object.entries(combination.factors)) {
+      if (!scale) continue;
+      for (const [shell, load] of loadsByCase.get(id) ?? []) {
+        const q = pressures.get(shell) ?? [0, 0, 0];
+        for (let k = 0; k < 3; k++) q[k] += scale * load[k];
+        pressures.set(shell, q);
+      }
+    }
     for (const e of shells) {
       const q = pressures?.get(e.id);
       const values: Vec3 = [q?.[0] ?? 0, q?.[1] ?? 0, (q?.[2] ?? 0) - selfWeight * e.weightPerArea];
@@ -538,9 +563,9 @@ export function analyze(model: Model, progress?: (message: string) => void, { so
         Pnode[dof] += nodalForce;
       }
     }
-    const segs = caseSegments(model, caseId, selfWeight, axes);
+    const segs = combination?.segments ?? caseSegments(model, caseId, selfWeight, axes);
     const feq: Record<string, Float64Array> = {};
-    for (const e of elems) {
+    for (const e of frames) {
       const list = segs[e.id];
       if (!list.length) continue;
       const f = new Float64Array(12);
@@ -553,8 +578,8 @@ export function analyze(model: Model, progress?: (message: string) => void, { so
     }
     const b = new Float64Array(neq);
     for (let d = 0; d < ndof; d++) for (const t of map[d]) b[t.eq] += t.c * F[d];
-    for (const z of zeroEq) b[z] = 0;
-    K.solve(b);
+    for (const z of system.zeroEq) b[z] = 0;
+    system.K.solve(b);
     const disp = new Float64Array(ndof);
     for (let d = 0; d < ndof; d++) { let v = 0; for (const t of map[d]) v += t.c * b[t.eq]; disp[d] = v; }
 
@@ -562,9 +587,9 @@ export function analyze(model: Model, progress?: (message: string) => void, { so
     const local: Record<string, Float64Array> = {};
     const Racc = new Float64Array(ndof);
     const ug0 = new Float64Array(12);
-    const ends = new Float64Array(elems.length * 12);
-    const localDisplacements = new Float64Array(elems.length * 12);
-    for (const [index, e] of elems.entries()) {
+    const ends = new Float64Array(frames.length * 12);
+    const localDisplacements = new Float64Array(frames.length * 12);
+    for (const [index, e] of frames.entries()) {
       for (let a = 0; a < 12; a++) ug0[a] = disp[e.dofs[a]];
       const ug = e.T ? mulT(e.T, ug0, false) : ug0;
       const start = index * 12;
@@ -595,11 +620,21 @@ export function analyze(model: Model, progress?: (message: string) => void, { so
       for (let a = 0; a < 12; a++) Racc[e.dofs[a]] += fg[a];
     }
     const shellForces: Record<string, ShellForces> = Object.create(null);
+    const groundReactions: Record<string, number[]> = Object.create(null);
     for (const e of shells) {
       const displacements = Float64Array.from(e.dofs, (dof) => disp[dof]);
       shellForces[e.id] = e.forces(displacements);
       for (let i = 0; i < 24; i++) {
         for (let j = 0; j < 24; j++) Racc[e.dofs[i]] += e.stiffness[i * 24 + j] * displacements[j];
+      }
+      if (e.ground) {
+        const u = e.joints.map((node) => e.normal.reduce((sum, n, k) => sum + n * disp[node * 6 + k], 0));
+        for (let i = 0; i < 4; i++) {
+          const id = model.nodes[e.joints[i]].id;
+          const value = u.reduce((sum, v, j) => sum - e.ground![i * 4 + j] * v, 0);
+          const force = groundReactions[id] ?? (groundReactions[id] = [0, 0, 0]);
+          for (let k = 0; k < 3; k++) force[k] += value * e.normal[k];
+        }
       }
     }
     const reactions: Record<string, number[]> = {};
@@ -617,7 +652,8 @@ export function analyze(model: Model, progress?: (message: string) => void, { so
     }
     const dia: LoadResult['dia'] = {};
     for (const di of diaInfo) dia[di.id] = { x: di.x, y: di.y, ux: b[di.eq[0]], uy: b[di.eq[1]], rz: b[di.eq[2]] };
-    return { id: caseId, name, disp, reactions, end, local, segs, dia, ...(shellCount ? { shells: shellForces } : {}) };
+    return { id: caseId, name, disp, reactions, end, local, segs, dia, ...(shellCount ? { shells: shellForces } : {}),
+      ...(Object.keys(groundReactions).length ? { groundReactions } : {}) };
   };
   const cases: Record<string, LoadResult> = {};
   for (const c of model.cases) {
@@ -632,7 +668,45 @@ export function analyze(model: Model, progress?: (message: string) => void, { so
     combos[cb.id] = combine(cb.id, cb.name, Object.entries(cb.factors).map(([k, f]) => [cases[k], f]), segmentCache);
   }
   if (model.combos.length) progress?.(`รวมผลเชิงเส้น ${model.combos.length} Load Combinations`);
-  return { cases, combos, ...(modalResult ? { modal: modalResult } : {}), stats: { nodes: nn, members: elems.length, ...(shellCount ? { shells: shellCount } : {}), dof: ndof, equations: neq, profile: K.size, solver, kernel, ordering, ms: now() - t0, warnings } };
+  let secondOrderResult: AnalysisResult['secondOrder'];
+  if (secondOrder) {
+    const selected = secondOrder.source === 'case' ? cases : combos;
+    const load = selected[secondOrder.id];
+    if (!load) throw new ModelError(`ไม่พบกรณี P-Δ/P-δ ${secondOrder.id} ในรอบวิเคราะห์`);
+    if (!elems.length) throw new ModelError('P-Δ/P-δ รุ่นนี้ใช้สมาชิกเฟรม');
+    const factors = model.combos.find((item) => secondOrder.source === 'combo' && item.id === secondOrder.id)?.factors;
+    const selfWeight = model.cases.reduce((sum, item) => sum + (item.selfWeight ?? 0) * (factors ? factors[item.id] ?? 0 : Number(item.id === load.id)), 0);
+    let prior = load;
+    for (let iteration = 1; iteration <= 25; iteration++) {
+      const frames = elems.map((e) => {
+        const forces = prior.end[e.id];
+        const axial = (forces[6] - forces[0]) / 2;
+        if (!axial) return e;
+        const kFull = frameWithGeometricStiffness(e.kFull, e.L, axial);
+        const { k, inv } = condense(kFull, e.rel, e.id);
+        const global = globalStiffness(k, e.R);
+        return { ...e, k, kFull, kccInv: inv, kg: e.T ? transformK(global, e.T) : global };
+      });
+      const system = assembleSystem(frames, zeroEq);
+      factor(system.K, `P-Δ/P-δ ${load.id} · `);
+      const next = solveCase(load.id, load.name, selfWeight, system, frames, factors ? { factors, segments: load.segs } : undefined);
+      let maxChange = 0, maxDisp = 0;
+      for (let i = 0; i < next.disp.length; i++) {
+        maxChange = Math.max(maxChange, Math.abs(next.disp[i] - prior.disp[i]));
+        maxDisp = Math.max(maxDisp, Math.abs(next.disp[i]));
+      }
+      const relativeChange = maxChange / Math.max(maxDisp, 1e-12);
+      progress?.(`P-Δ/P-δ · ${load.id} · รอบ ${iteration} · คลาดเคลื่อน ${relativeChange.toExponential(2)}`);
+      if (relativeChange <= 1e-6) {
+        selected[load.id] = next;
+        secondOrderResult = { ...secondOrder, iterations: iteration, relativeChange };
+        break;
+      }
+      prior = next;
+    }
+    if (!secondOrderResult) throw new ModelError(`P-Δ/P-δ ${load.id} ไม่ลู่เข้าใน 25 รอบ`);
+  }
+  return { cases, combos, ...(secondOrderResult ? { secondOrder: secondOrderResult } : {}), ...(modalResult ? { modal: modalResult } : {}), stats: { nodes: nn, members: elems.length, ...(shellCount ? { shells: shellCount } : {}), dof: ndof, equations: neq, profile: K.size, solver, kernel, ordering, ms: now() - t0, warnings } };
 }
 
 type SegmentCache = Map<number, WeakMap<Seg, Seg>>;
@@ -644,6 +718,7 @@ export function combine(id: string, name: string, parts: [LoadResult, number][],
   const local: Record<string, Float64Array> = {};
   const segs: Record<string, Seg[]> = {};
   const reactions: Record<string, number[]> = {};
+  const ground: Record<string, number[]> = Object.create(null);
   const dia: NonNullable<LoadResult['dia']> = {};
   const shells: Record<string, ShellForces> = Object.create(null);
   for (const key of Object.keys(first.shells ?? {})) shells[key] = [0, 0, 0, 0, 0, 0, 0, 0];
@@ -682,7 +757,12 @@ export function combine(id: string, name: string, parts: [LoadResult, number][],
       for (let i = 0; i < 8; i++) shells[key][i] += f * values[i];
     }
     for (const k in r.reactions) for (let i = 0; i < 6; i++) reactions[k][i] += f * r.reactions[k][i];
+    for (const [key, force] of Object.entries(r.groundReactions ?? {})) {
+      const row = ground[key] ?? (ground[key] = [0, 0, 0]);
+      for (let i = 0; i < 3; i++) row[i] += f * force[i];
+    }
     for (const k in r.dia ?? {}) { const d = r.dia![k]; dia[k].ux += f * d.ux; dia[k].uy += f * d.uy; dia[k].rz += f * d.rz; }
   }
-  return { id, name, disp, reactions, end, local, segs, dia, ...(first.shells ? { shells } : {}) };
+  return { id, name, disp, reactions, end, local, segs, dia, ...(first.shells ? { shells } : {}),
+    ...(Object.keys(ground).length ? { groundReactions: ground } : {}) };
 }
