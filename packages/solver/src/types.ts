@@ -290,6 +290,9 @@ export interface AnalysisStats {
   dof: number;
   equations: number;
   profile: number;
+  solver?: 'skyline' | 'sparse';
+  kernel?: 'js' | 'wasm';
+  ordering?: 'rcm' | 'amd';
   ms: number;
   warnings: string[];
 }

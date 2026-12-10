@@ -1,11 +1,11 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode, type SetStateAction } from 'react';
 import {
   Anchor, Axis3d, Box, ChevronDown, ChevronUp, Eye, FileText, FlipVertical, FolderOpen, Footprints, Grid3x3, Hash, Layers3, LayoutGrid, Merge, Minimize2, Moon, MousePointer2,
-  PanelTop, Pencil, Play, Ruler, Save, Scissors, Sparkles, Square, SquareDashed, SquareStack, Sun, Trash2, Undo2, Unlink, Upload, Wand2, X,
+  PanelTop, Pencil, Play, Redo2, Ruler, Save, Scissors, Sparkles, Square, SquareDashed, SquareStack, Sun, Trash2, Undo2, Unlink, Upload, Wand2, X,
 } from 'lucide-react';
 import {
   applyOps, memberExtreme, memberStations, CONCRETE_DESIGN_CODES, defaultBuilding, designAll, emptyBuilding, findBay, floorModel, generateBuilding, io, normalizeParams, panelEdgeLoads,
-  type BeamDesign, type BuildingParams, type ConcreteDesignCode, type DesignSummary, type Model, type Op, type Status,
+  type AnalysisLocation, type BeamDesign, type BuildingParams, type LinearSolver, type ConcreteDesignCode, type DesignSummary, type Model, type Op, type Status,
 } from '@udomstr/solver';
 import { api, type Backend, type User } from '../api';
 import { APP_VERSION, DEVELOPER_NAME, Logo } from '../components/Brand';
@@ -30,9 +30,11 @@ import BeamGroups from '../components/BeamGroups';
 import StoryCopy from '../components/StoryCopy';
 import ModelTables from '../components/ModelTables';
 import RunCases from '../components/RunCases';
+import WorkflowBar, { type WorkflowStep } from '../components/WorkflowBar';
 import ViewSettings from '../components/ViewSettings';
 import { analysisSubset, memberReviewRows, memberStory } from '../lib/modelReview';
 import { checkModel, type ModelIssue } from '../lib/checkModel';
+import { useProjectHistory } from '../lib/projectHistory';
 import { projectSaveTarget, useProjectAutosave, type ProjectDraft } from '../lib/projectSave';
 import { gridNodeCount, MAX_NODES } from '../lib/modelSize';
 import Viewport, { defaultViewOpts, type Display, type LabelDensity, type Legend, REACTION_COMPONENTS, type ReactionView, type ViewOpts, type ViewPreset, type SnapOptions } from '../components/Viewport';
@@ -43,7 +45,7 @@ import AiPanel, { type AiAction } from '../components/AiPanel';
 import { NumField, Seg, SelectField } from '../components/Fields';
 import { HEAT_CSS } from '../lib/colormap';
 import { download, safeName } from '../lib/download';
-import type { AnalysisMessage, AnalysisReply } from '../lib/analysis.worker';
+import type { AnalysisJob, AnalysisMessage, AnalysisReply } from '../lib/analysis.worker';
 import { FORCE_LABEL, fmt } from '../lib/format';
 import type { Theme } from '../lib/theme';
 import { UNIT_SYS, unitOf, type UnitSys } from '../lib/units';
@@ -94,10 +96,13 @@ function Legend({ legend, units }: { legend: Legend; units: UnitSys }) {
 }
 
 export default function Workspace({ user, backend, projectId, onHome, theme, setTheme }: { user: User; backend: Backend; projectId?: string; onHome: () => void; theme: Theme; setTheme: (t: Theme) => void }) {
-  const [draft, setDraft] = useState(emptyDraft);
+  const { draft, setDraft, replaceDraft, canUndo, canRedo, undo: undoEdit, redo: redoEdit } = useProjectHistory(emptyDraft);
   const { params, ops, imported, designCode } = draft;
   const setField = <K extends keyof ProjectDraft>(key: K, value: SetStateAction<ProjectDraft[K]>) => {
-    setDraft((current) => ({ ...current, [key]: typeof value === 'function' ? (value as (value: ProjectDraft[K]) => ProjectDraft[K])(current[key]) : value }));
+    setDraft((current) => {
+      const next = typeof value === 'function' ? (value as (value: ProjectDraft[K]) => ProjectDraft[K])(current[key]) : value;
+      return next === current[key] ? current : { ...current, [key]: next };
+    });
   };
   const setParams = (value: SetStateAction<BuildingParams>) => setField('params', value);
   const setOps = (value: SetStateAction<Op[]>) => setField('ops', value);
@@ -174,6 +179,18 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
   const [importInfo, setImportInfo] = useState<{ name: string; summary: string; warnings: string[] } | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const workRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (loading || loadError) return;
+    const area = workRef.current;
+    const shell = area?.parentElement;
+    if (!area || !shell) return;
+    const update = () => shell.style.setProperty('--workspace-controls-height', `${area.offsetTop}px`);
+    const observer = new ResizeObserver(update);
+    update();
+    observer.observe(area);
+    return () => observer.disconnect();
+  }, [loading, loadError]);
 
   useEffect(() => {
     try { localStorage.setItem(VIEW_LAYOUT_KEY, layout); } catch { /* display settings can stay in memory */ }
@@ -190,7 +207,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
         ops: p.ops ?? [], imported: p.model ?? null,
       };
       setSaveTarget(projectSaveTarget(next, p.id, p.updatedAt));
-      setDraft(next);
+      replaceDraft(next);
       setLoading(false);
     }).catch((error: Error) => {
       if (!current) return;
@@ -225,15 +242,17 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
   const analysisLevel = runDim === 'XY' ? runLevel ?? pz : null;
   const model = useMemo(() => analysisLevel == null ? full : floorModel(full, analysisLevel), [full, analysisLevel]);
   const [runCases, setRunCases] = useState<string[] | null>(null);
+  const [linearSolver, setLinearSolver] = useState<LinearSolver>('skyline');
+  const [hadResults, setHadResults] = useState(false);
   const runModel = useMemo(() => analysisSubset(model, runCases), [model, runCases]);
   const [overlayPane, setOverlayPane] = useState<Pane>(1);
-  type RunRequest = { source: Model; input: Model; dimension: '3D' | 'XY' };
+  type RunRequest = { source: Model; input: Model; dimension: '3D' | 'XY'; solver: LinearSolver };
   const [requestedRun, setRequestedRun] = useState<RunRequest | null>(null);
   const [completedRun, setCompletedRun] = useState<{ request: RunRequest; reply: AnalysisReply } | null>(null);
   const [checked, setChecked] = useState<{ model: Model; errors: ModelIssue[] } | null>(null);
   const check = checked?.model === model ? checked : null;
   const [runLog, setRunLog] = useState<{ elapsed: number; message: string }[]>([]);
-  const currentRun = requestedRun?.source === full && requestedRun.input === runModel && requestedRun.dimension === runDim ? requestedRun : null;
+  const currentRun = requestedRun?.source === full && requestedRun.input === runModel && requestedRun.dimension === runDim && requestedRun.solver === linearSolver ? requestedRun : null;
   const resetAnalysis = () => {
     setRequestedRun(null);
     setCompletedRun(null);
@@ -259,7 +278,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
     closeForm('modelCheck'); closeForm('runCases');
     openForm('runLog');
     setRunLog([{ elapsed: 0, message: `Check Model ผ่าน · เริ่มวิเคราะห์ ${runModel.cases.map((item) => item.id).join(', ')}` }]);
-    setRequestedRun({ source: full, input: runModel, dimension: runDim });
+    setRequestedRun({ source: full, input: runModel, dimension: runDim, solver: linearSolver });
   };
   useEffect(() => {
     if (requestedRun && !currentRun) {
@@ -292,6 +311,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
       if (!active) return;
       stop();
       if (reply.ok) {
+        setHadResults(true);
         for (const warning of reply.a.stats.warnings) log(`คำเตือน · ${warning}`);
         log(`วิเคราะห์เสร็จ · ${reply.a.stats.equations} สมการ · ตัวคำนวณใช้ ${fmt(reply.a.stats.ms, 0)} ms`);
       } else log(`วิเคราะห์ไม่ได้ · ${reply.error}`);
@@ -309,7 +329,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
       };
       worker.onerror = (event) => finish({ ok: false, error: event.message || 'เริ่มงานวิเคราะห์ในเบราว์เซอร์ไม่สำเร็จ' });
       worker.onmessageerror = () => finish({ ok: false, error: 'รับผลวิเคราะห์จากเบราว์เซอร์ไม่สำเร็จ' });
-      worker.postMessage(currentRun.input);
+      worker.postMessage({ model: currentRun.input, solver: currentRun.solver } satisfies AnalysisJob);
     } catch (error) {
       finish({ ok: false, error: error instanceof Error ? error.message : String(error) });
     }
@@ -318,6 +338,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
   const reply = currentRun && completedRun?.request === currentRun ? completedRun.reply : null;
   const analysisError = reply?.ok === false ? reply.error : null;
   const analysisPending = !!currentRun && !reply;
+  const staleResults = hadResults && !reply && !analysisPending;
   const stopAnalysis = () => {
     if (analysisPending) setRunLog((entries) => [...entries, { elapsed: entries.at(-1)?.elapsed ?? 0, message: 'ยกเลิกการวิเคราะห์' }]);
     resetAnalysis();
@@ -429,18 +450,23 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
     setToast(w.length > edited.warnings.length ? w[w.length - 1] : 'แก้ไขโมเดลแล้ว · กด Run เพื่อวิเคราะห์ใหม่');
     return true;
   };
-  const undo = () => { if (ops.length) { setOps(ops.slice(0, -1)); setToast('ย้อนกลับรายการล่าสุดแล้ว'); } };
+  const undo = () => {
+    if (canUndo) { undoEdit(); setDrawStart(null); setPlanZ(null); setRunLevel(null); setToast('ย้อนกลับรายการล่าสุดแล้ว'); }
+  };
+  const redo = () => {
+    if (canRedo) { redoEdit(); setDrawStart(null); setPlanZ(null); setRunLevel(null); setToast('ทำซ้ำรายการล่าสุดแล้ว'); }
+  };
   const replaceModel = async (next: BuildingParams, model: Model | null = null) => {
     if (!await storage.save()) { setToast('บันทึกโมเดลปัจจุบันไม่สำเร็จ · ลองบันทึกก่อนเปลี่ยนโมเดล'); return false; }
     resetAnalysis();
     setChecked(null); setRunLog([]);
     setSaveTarget(projectSaveTarget(emptyDraft));
-    setDraft(next === emptyBuilding && !model ? emptyDraft : { params: next, imported: model, ops: [], designCode: next.designCode ?? 'eit' });
+    replaceDraft(next === emptyBuilding && !model ? emptyDraft : { params: next, imported: model, ops: [], designCode: next.designCode ?? 'eit' });
     setImportInfo(null);
     history.replaceState(history.state, '', '#building');
     setSelected([]); setSelNodes([]); setMode('select'); setDrawStart(null);
     setForms([]); setReviewOpen(false); setDialog(null); setWizard(false); setConfirmNew(false);
-    setRunDim('3D'); setRunCases(null); setPaneDisplays([freshPane(), freshPane()]); setIsolated([false, false]); setRunLevel(null); setPlanZ(null);
+    setRunDim('3D'); setHadResults(false); setRunCases(null); setPaneDisplays([freshPane(), freshPane()]); setIsolated([false, false]); setRunLevel(null); setPlanZ(null);
     setSlabDraw({ type: 'two-way', t: next.slab.t, sdl: next.sdl, ll: next.ll });
     setDrawSize({ beam: [next.beam.b, next.beam.h], column: [next.column.b, next.column.h] });
     return true;
@@ -661,14 +687,26 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
     setSelected([id]); setSelNodes([]); setReviewOpen(true); setReviewTab('member');
   };
   const focusIssue = (issue: ModelIssue) => {
-    if (issue.member) focusMember(issue.member);
+    if (issue.member) {
+      const member = full.members.find((item) => item.id === issue.member);
+      if (member) {
+        const story = memberStory(full, member);
+        const nodeI = full.nodes.find((item) => item.id === member.i);
+        const nodeJ = full.nodes.find((item) => item.id === member.j);
+        const isPlanMember = story && nodeI && nodeJ && (member.kind === 'column' || Math.abs(nodeI.z - nodeJ.z) < 1e-6);
+        focusMember(member.id);
+        if (!isPlanMember) open3d();
+        focusSelection(isPlanMember ? 1 : 0);
+        setReviewOpen(false);
+      }
+    }
     if (issue.node) {
       const node = full.nodes.find((item) => item.id === issue.node);
       if (node) {
         const story = stories.find((item) => Math.abs(item.z - node.z) < 1e-6);
         if (story) { setPlanZ(story.z); openPlan(); }
         else { open3d(); }
-        setSelected([]); setSelNodes([node.id]); setReviewTab('member'); setReviewOpen(true);
+        setSelected([]); setSelNodes([node.id]); focusSelection(story ? 1 : 0); setReviewOpen(false);
       }
     }
     if (issue.slab) {
@@ -676,6 +714,13 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
       if (slab) { setPlanZ(slab.z); showMemberLoads('slab', slab.id); }
     }
     closeForm('modelCheck');
+  };
+  const focusAnalysisLocation = (location: AnalysisLocation) => {
+    if ('diaphragm' in location) {
+      const diaphragm = full.diaphragms?.find((item) => item.id === location.diaphragm);
+      if (diaphragm?.nodes[0]) focusIssue({ node: diaphragm.nodes[0], message: '' });
+    } else focusIssue({ ...location, message: '' });
+    closeForm('runLog');
   };
   const renameMember = (id: string) => {
     const member = full.members.find((item) => item.id === id);
@@ -743,7 +788,8 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
       { label: 'กลับหน้าแรก', run: goHome },
     ] },
     { label: 'Edit', items: [
-      { label: 'ย้อนกลับ', icon: <Undo2 size={14} />, run: undo, disabled: !ops.length, hint: 'Ctrl Z' },
+      { label: 'ย้อนกลับ', icon: <Undo2 size={14} />, run: undo, disabled: !canUndo, hint: 'Ctrl Z' },
+      { label: 'ทำซ้ำ', icon: <Redo2 size={14} />, run: redo, disabled: !canRedo, hint: 'Ctrl Y' },
       { label: 'ลบ', icon: <Trash2 size={14} />, run: () => addOp({ op: 'delete', members: selected }), disabled: none, hint: 'Del' },
       { sep: true },
       { label: 'แบ่งคาน (Divide Frames)…', icon: <Scissors size={14} />, run: () => setDialog('divide'), disabled: none },
@@ -913,7 +959,8 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
     const typing = e.target instanceof HTMLElement && /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName);
     if (typing) return;
     const mod = e.metaKey || e.ctrlKey;
-    if (mod && e.key.toLowerCase() === 'z') { e.preventDefault(); undo(); return; }
+    if (mod && e.key.toLowerCase() === 'z') { e.preventDefault(); (e.shiftKey ? redo : undo)(); return; }
+    if (mod && e.key.toLowerCase() === 'y') { e.preventDefault(); redo(); return; }
     if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); save(); return; }
     if (mod && e.key.toLowerCase() === 'a') { e.preventDefault(); setSelected(full.members.map((m) => m.id)); return; }
     if (mod && e.key.toLowerCase() === 'n') { e.preventDefault(); newBlank(); return; }
@@ -968,6 +1015,18 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
     : boxSelect ? 'ลากกรอบบนแปลนเพื่อเลือกสมาชิกทั้งชิ้น · Shift เพื่อเพิ่ม · Esc เพื่อออก'
     : selected.length ? `เลือก ${selected.length} ชิ้นส่วน` : selNodes.length ? `เลือก ${selNodes.length} จุดต่อ` : 'คลิกชิ้นส่วนหรือจุดต่อเพื่อดูข้อมูล · Shift/Ctrl เลือกเพิ่ม · PageUp/PageDown เปลี่ยนชั้น';
 
+  const workflow: WorkflowStep[] = [
+    { label: 'กริดและชั้น', status: gridReady ? 'ready' : 'attention', onClick: () => openForm('grid'), disabled: !!imported },
+    { label: 'วัสดุและหน้าตัด', onClick: () => openForm('sections') },
+    { label: 'วาดโมเดล', status: full.members.length ? 'ready' : undefined, onClick: () => setDraw('beam') },
+    { label: 'น้ำหนัก', onClick: () => openForm('loads') },
+    { label: 'Check', status: check?.errors.length ? 'attention' : check ? 'ready' : undefined, onClick: inspectModel },
+    { label: 'Run', status: a ? 'ready' : staleResults || analysisError ? 'attention' : undefined, onClick: runAnalysis, disabled: analysisPending },
+    { label: 'ผลวิเคราะห์', onClick: () => chooseLayer('force'), disabled: !a },
+    { label: 'ออกแบบ', status: ds ? 'ready' : undefined, onClick: () => { closeForm('runLog'); openForm('designCode'); }, disabled: !a },
+    { label: 'รายงาน', onClick: () => setReport(true), disabled: !ds },
+  ];
+
   if (loading || loadError) return <main className="project-loading">
     {loading ? <span role="status">กำลังเปิดโปรเจกต์…</span> : <>
       <p role="alert">เปิดโปรเจกต์ไม่สำเร็จ · {loadError}</p>
@@ -983,7 +1042,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
         <strong style={{ fontFamily: 'var(--display)' }}>UCC STRUCT</strong>
         <span className="titlebar-project mute" title={imported ? imported.name : params.name}>{imported ? imported.name : params.name}{imported && <span className="chip" style={{ marginLeft: 8, height: 22 }}>นำเข้า</span>}</span>
         {a ? <span className="chip ok" style={{ height: 24 }}><span className="dot" />{xy ? `วิเคราะห์ XY · ${stories.find((story) => story.z === analysisLevel)?.name ?? analysisLevel}` : 'วิเคราะห์ 3D'}<span className="titlebar-stats">· <span className="num">{a.stats.equations}</span> สมการ · <span className="num">{fmt(a.stats.ms + (ds?.ms ?? 0), 0)} ms</span></span></span>
-          : <span className={`chip ${analysisError ? 'bad' : 'acc'}`} style={{ height: 24 }}><span className="dot" />{analysisPending ? 'กำลังวิเคราะห์' : analysisError ? 'วิเคราะห์ไม่ได้' : 'รอกด Run'}</span>}
+          : <span className={`chip ${analysisError ? 'bad' : 'acc'}`} style={{ height: 24 }}><span className="dot" />{analysisPending ? 'กำลังวิเคราะห์' : analysisError ? 'วิเคราะห์ไม่ได้' : staleResults ? 'แก้โมเดลแล้ว · รอรันใหม่' : 'รอกด Run'}</span>}
         <span className={`chip titlebar-backend ${backend === 'server' ? 'acc' : 'warn'}`} style={{ height: 24 }}>{backend === 'server' ? 'Cloudflare' : 'โหมดสาธิต'}</span>
         <button className="icon-btn" style={{ width: 30, height: 28 }} onClick={() => setTheme(theme === 'light' ? 'dark' : 'light')} aria-label="สลับโหมดสว่าง/มืด" title="สลับโหมดสว่าง/มืด">{theme === 'light' ? <Moon size={16} /> : <Sun size={16} />}</button>
         <span title={`${user.name}`} style={{ width: 26, height: 26, borderRadius: '50%', background: 'var(--acc-soft)', color: 'var(--acc)', display: 'grid', placeItems: 'center', fontWeight: 600, fontSize: 13 }}>{user.name.slice(0, 1)}</span>
@@ -994,7 +1053,8 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
         <Tb icon={<Wand2 size={16} />} title="วิซาร์ดและอาคารตัวอย่าง" onClick={() => setWizard(true)} />
         <Tb icon={<Upload size={16} />} title="Import ไฟล์" onClick={() => fileRef.current?.click()} />
         <Tb icon={<Save size={16} />} title="บันทึก" onClick={save} disabled={!canSave} />
-        <Tb icon={<Undo2 size={16} />} title="ย้อนกลับ" onClick={undo} disabled={!ops.length} />
+        <Tb icon={<Undo2 size={16} />} title="ย้อนกลับ" onClick={undo} disabled={!canUndo} />
+        <Tb icon={<Redo2 size={16} />} title="ทำซ้ำ" onClick={redo} disabled={!canRedo} />
         <span className="tb-sep" />
         <select className="tb-select" aria-label="ประเภทโมเดลวิเคราะห์" value={runDim} onChange={(e) => {
           resetAnalysis();
@@ -1030,6 +1090,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
         <Tb icon={<FileText size={16} />} label="ตาราง" title="ตารางโมเดลและผลวิเคราะห์" onClick={() => openForm('tables')} />
       </div>
 
+      <WorkflowBar steps={workflow} />
       {showResults && <ResultsDock model={catalog} ready={!!a} layer={layer} display={display} axis={displacement} source={resultSource} pane={active === 1 ? 'แปลน 2D' : '3-D / รูปด้าน'}
         resultId={rid} scale={scale} showValues={!!vopts.forceValues} labelDensity={labelDensity} onLabelDensity={setLabelDensity} onLayer={chooseLayer} onDisplay={(value) => chooseView(value)}
         onAxis={(axis) => axis === 'beam' ? chooseView('beam-deflection') : chooseView(axis ? 'none' : 'deformed', axis)}
@@ -1041,7 +1102,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
         }}
         onResult={(id) => selectResult(resultSource, id)} onScale={setScale} onValues={() => toggleOpt('forceValues')} />}
 
-      <div className="work">
+      <div ref={workRef} className="work">
         <div className="lefttools" role="toolbar" aria-label="เครื่องมือวาดและแก้ไข" aria-orientation="vertical">
           <Tb icon={<MousePointer2 size={17} />} title="เลือก (Esc)" pressed={mode === 'select'} onClick={() => setDraw('select')} />
           <Tb icon={<SquareDashed size={17} />} title="ลากกรอบเลือกในแปลน" pressed={boxSelect} onClick={() => { setDraw('select'); setBoxSelect(!boxSelect); openPlan(); }} />
@@ -1216,6 +1277,8 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
       </FloatWin>}
       {forms.includes('modelCheck') && <FloatWin title="Check Model" onClose={() => closeForm('modelCheck')} x={100} y={108} width={480}
         footer={<><button className="btn" onClick={inspectModel}>ตรวจอีกครั้ง</button><button className="btn btn-primary" disabled={!check || !!check.errors.length || analysisPending} onClick={runAnalysis}>เริ่มวิเคราะห์</button></>}>
+        <SelectField<LinearSolver> label="ตัวแก้สมการ" value={linearSolver} onChange={setLinearSolver} disabled={analysisPending}
+          options={[{ v: 'skyline', l: 'Skyline (ค่าตั้งต้น)' }, { v: 'sparse', l: 'Sparse LDLᵀ' }]} />
         <button className="btn" disabled={analysisPending} onClick={() => openForm('runCases')}>Load Cases ที่จะรัน ({runModel.cases.length}/{model.cases.length})</button>
         <p>{xy ? 'พื้น XY' : 'โครง 3D'} · {model.nodes.length} จุดต่อ · {model.members.length} ชิ้นส่วน · {model.supports.length} จุดรองรับ</p>
         {!check ? <p className="warn">โมเดลหรือระนาบวิเคราะห์เปลี่ยนแล้ว กดตรวจอีกครั้ง</p>
@@ -1226,6 +1289,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
       {forms.includes('runLog') && <FloatWin title="Run Log · บันทึกการวิเคราะห์" onClose={() => closeForm('runLog')} x={110} y={130} width={560}
         footer={<>{analysisPending && <button className="btn" onClick={stopAnalysis}>ยกเลิกรอบนี้</button>}<button className="btn" onClick={() => closeForm('runLog')}>ปิดบันทึก</button></>}>
         <p role="status" className={analysisError ? 'err' : ''}>{analysisPending ? 'กำลังวิเคราะห์' : analysisError ? 'วิเคราะห์ไม่ได้' : a ? 'วิเคราะห์เสร็จ' : 'บันทึกจากรอบล่าสุด'}</p>
+        {reply?.ok === false && reply.location && <button className="btn" onClick={() => focusAnalysisLocation(reply.location!)}>ซูมไปตำแหน่งที่ตรวจพบ</button>}
         <ol className="run-log" role="log" aria-label="ขั้นตอนจากตัวคำนวณ">
           {runLog.map((entry, index) => <li key={index}><span>{fmt(entry.elapsed / 1000, 2)} s</span>{entry.message}</li>)}
         </ol>
@@ -1350,7 +1414,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
       {forms.includes('bench') && <FloatWin title="Benchmark" onClose={() => closeForm('bench')} x={200} y={100} width={460}><BenchPanel /></FloatWin>}
       {forms.includes('modules') && <FloatWin title="โมดูลออกแบบ" onClose={() => closeForm('modules')} x={220} y={110} width={420}><ModulesPanel /></FloatWin>}
       {forms.includes('shortcuts') && <FloatWin title="คีย์ลัด" onClose={() => closeForm('shortcuts')} x={240} y={140} width={360}>
-        <table className="table"><tbody>{[['Ctrl N', 'โมเดลใหม่'], ['Ctrl S', 'บันทึก'], ['Ctrl Z', 'ย้อนกลับ'], ['Ctrl A', 'เลือกทั้งหมด'], ['Shift / Ctrl + คลิก', 'เลือกเพิ่ม'], ['Del', 'ลบ'], ['Esc', 'ล้างการเลือก / จบการวาด'], ['ลากเมาส์ซ้าย / ขวา', 'หมุน / เลื่อน'], ['ล้อเมาส์', 'ซูม']].map(([k, v]) => <tr key={k}><td><span className="kbd">{k}</span></td><td>{v}</td></tr>)}</tbody></table>
+        <table className="table"><tbody>{[['Ctrl N', 'โมเดลใหม่'], ['Ctrl S', 'บันทึก'], ['Ctrl Z', 'ย้อนกลับ'], ['Ctrl Y / Ctrl Shift Z', 'ทำซ้ำ'], ['Ctrl A', 'เลือกทั้งหมด'], ['Shift / Ctrl + คลิก', 'เลือกเพิ่ม'], ['Del', 'ลบ'], ['Esc', 'ล้างการเลือก / จบการวาด'], ['ลากเมาส์ซ้าย / ขวา', 'หมุน / เลื่อน'], ['ล้อเมาส์', 'ซูม']].map(([k, v]) => <tr key={k}><td><span className="kbd">{k}</span></td><td>{v}</td></tr>)}</tbody></table>
       </FloatWin>}
       {forms.includes('about') && <FloatWin title="เกี่ยวกับ UCC STRUCT" onClose={() => closeForm('about')} x={260} y={140} width={420}>
         <p style={{ margin: 0 }}>UCC STRUCT รุ่น {APP_VERSION} · วิเคราะห์ frame 3 มิติ และออกแบบ คสล. ในเบราว์เซอร์ คำนวณบนเครื่องของผู้ใช้ เซิร์ฟเวอร์เก็บเฉพาะบัญชีและโปรเจกต์</p>

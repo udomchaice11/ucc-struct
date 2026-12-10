@@ -3,7 +3,7 @@ export { panelPtLoads, PT_CASE } from './ptLoads';
 export { validPtProfile } from './ptProfile';
 export * from './types';
 export { analyze, combine, ModelError } from './analyze';
-export { memberStations, memberExtreme, memberStress, type Stations, type ForceKey } from './diagram';
+export { memberStations, memberSectionForces, memberExtreme, memberStress, type Stations, type ForceKey } from './diagram';
 export { generateBuilding, defaultBuilding, emptyBuilding, normalizeParams, rectSection, sectionName, type BuildingParams, type SlabType } from './generate';
 export { applyOps, autoGroups, floorModel, splitMember, memberLength, stairLoads, type Op, type ReleaseDof } from './ops';
 export {
@@ -21,6 +21,8 @@ export * from './thai';
 export * from './seismicRegulation';
 export * from './windCfd';
 export { findBay, panelEdgeLoads, slabLoadForCase, unsupportedSlabEdges, type Bay } from './slabs';
-export { rcmOrder } from './analyze';
+export { rcmOrder, type AnalysisOptions, type AnalysisLocation } from './analyze';
+export { SparseLdl, type LinearSolver } from './linearSystem';
+export { wasmAmdOrdering, wasmSparseKernel } from './wasmSparse';
 export { designPileCap, designMat, pileLayout, defaultPileCap, defaultMat, type PileCapInput, type PileCapResult, type MatInput, type MatResult, type MatColumn } from './foundations';
 export { crossCheck, equilibriumChecks, memberHandCheck, tributaryChecks, appliedTotals, type CheckRow } from './crosscheck';

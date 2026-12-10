@@ -50,12 +50,12 @@ export function ListField({ label, value, onChange, hint }: { label: string; val
   );
 }
 
-export function SelectField<T extends string | number>({ label, value, options, onChange }: { label: string; value: T; options: { v: T; l: string }[]; onChange: (v: T) => void }) {
+export function SelectField<T extends string | number>({ label, value, options, onChange, disabled }: { label: string; value: T; options: { v: T; l: string }[]; onChange: (v: T) => void; disabled?: boolean }) {
   const id = useId();
   return (
     <div className="field">
       <label htmlFor={id}>{label}</label>
-      <select id={id} className="input" value={String(value)} onChange={(e) => {
+      <select disabled={disabled} id={id} className="input" value={String(value)} onChange={(e) => {
         const o = options.find((x) => String(x.v) === e.target.value);
         if (o) onChange(o.v);
       }}>

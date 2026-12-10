@@ -1,12 +1,15 @@
 import { globalStiffness, localStiffness, memberAxes, memberEnds, mulT, offsetT, toGlobal, toLocal, transformK, type Vec3 } from './frame';
 import { segEquivalent } from './loads';
-import { SingularError, Skyline } from './skyline';
+import { SingularError } from './skyline';
+import { createLinearSystem, type LinearSolver, type SparseKernel, type SparseOrdering } from './linearSystem';
 import type { AnalysisResult, LoadResult, MemberDef, Model, Seg } from './types';
 
 const DOF_NAMES = ['UX', 'UY', 'UZ', 'RX', 'RY', 'RZ'];
 
+export type AnalysisLocation = { node: string; dof?: string } | { member: string } | { diaphragm: string; dof?: string };
+
 export class ModelError extends Error {
-  constructor(message: string) {
+  constructor(message: string, readonly location?: AnalysisLocation) {
     super(message);
     this.name = 'ModelError';
   }
@@ -76,7 +79,7 @@ function condense(k: Float64Array, rel: number[], id: string): { k: Float64Array
   const Kcc = new Float64Array(m * m);
   for (let p = 0; p < m; p++) for (let q = 0; q < m; q++) Kcc[p * m + q] = k[rel[p] * 12 + rel[q]];
   const inv = invertSmall(Kcc, m);
-  if (!inv) throw new ModelError(`ชิ้นส่วน ${id}: การปลดแรงทำให้ไม่เสถียร (เช่น ปลด torsion ทั้งสองปลาย)`);
+  if (!inv) throw new ModelError(`ชิ้นส่วน ${id}: การปลดแรงทำให้ไม่เสถียร (เช่น ปลด torsion ทั้งสองปลาย)`, { member: id });
   const out = new Float64Array(k);
   for (let a = 0; a < 12; a++) {
     for (let b = 0; b < 12; b++) {
@@ -202,7 +205,13 @@ export function rcmOrder(n: number, edges: (add: (a: number, b: number) => void)
   return order.reverse();
 }
 
-export function analyze(model: Model, progress?: (message: string) => void): AnalysisResult {
+export interface AnalysisOptions {
+  solver?: LinearSolver;
+  sparseKernel?: SparseKernel;
+  sparseOrder?: SparseOrdering;
+}
+
+export function analyze(model: Model, progress?: (message: string) => void, { solver = 'skyline', sparseKernel, sparseOrder }: AnalysisOptions = {}): AnalysisResult {
   const staleCfdWind = Object.entries(model.meta?.cfdWind ?? {}).find(([, item]) => item.stale);
   if (staleCfdWind) throw new ModelError(`${staleCfdWind[0]}: คำนวณ CFD ใหม่ให้ตรงกับกรอบอาคารและระดับชั้นก่อน Run`);
   if (model.meta?.lateral?.seismicInputError) throw new ModelError(model.meta.lateral.seismicInputError);
@@ -225,18 +234,18 @@ export function analyze(model: Model, progress?: (message: string) => void): Ana
   const elems: Elem[] = model.members.map((m) => {
     const ni = nodeIndex.get(m.i);
     const nj = nodeIndex.get(m.j);
-    if (ni === undefined || nj === undefined) throw new ModelError(`ชิ้นส่วน ${m.id}: ไม่พบ node`);
+    if (ni === undefined || nj === undefined) throw new ModelError(`ชิ้นส่วน ${m.id}: ไม่พบ node`, { member: m.id });
     const mat = mats.get(m.material);
     const sec = secs.get(m.section);
-    if (!mat) throw new ModelError(`ชิ้นส่วน ${m.id}: ไม่พบวัสดุ ${m.material}`);
-    if (!sec) throw new ModelError(`ชิ้นส่วน ${m.id}: ไม่พบหน้าตัด ${m.section}`);
+    if (!mat) throw new ModelError(`ชิ้นส่วน ${m.id}: ไม่พบวัสดุ ${m.material}`, { member: m.id });
+    if (!sec) throw new ModelError(`ชิ้นส่วน ${m.id}: ไม่พบหน้าตัด ${m.section}`, { member: m.id });
     const a = model.nodes[ni], b = model.nodes[nj];
     const [pi, pj] = memberEnds(a, b, m.offset);
     let L: number, R: Float64Array;
     try {
       ({ L, R } = memberAxes(pi, pj, m.angle ?? 0));
     } catch {
-      throw new ModelError(`ชิ้นส่วน ${m.id}: ความยาวเป็นศูนย์`);
+      throw new ModelError(`ชิ้นส่วน ${m.id}: ความยาวเป็นศูนย์`, { member: m.id });
     }
     axes.set(m.id, { L, R });
     const kFull = localStiffness(mat.E, mat.G, sec.A, sec.I33, sec.I22, sec.J, L);
@@ -308,19 +317,20 @@ export function analyze(model: Model, progress?: (message: string) => void): Ana
     }
   });
 
-  // Profile
-  const top = new Int32Array(neq);
-  for (let j = 0; j < neq; j++) top[j] = j;
-  for (const e of elems) {
-    let mn = Infinity;
-    for (const d of e.dofs) for (const t of map[d]) mn = Math.min(mn, t.eq);
-    for (const d of e.dofs) for (const t of map[d]) if (mn < top[t.eq]) top[t.eq] = mn;
-  }
-  for (const di of diaInfo) {
-    const mn = Math.min(...di.eq);
-    for (const q of di.eq) top[q] = Math.min(top[q], mn);
-  }
-  const K = new Skyline(top);
+  const K = createLinearSystem(solver, neq, () => {
+    const top = new Int32Array(neq);
+    for (let j = 0; j < neq; j++) top[j] = j;
+    for (const e of elems) {
+      let mn = Infinity;
+      for (const d of e.dofs) for (const t of map[d]) mn = Math.min(mn, t.eq);
+      for (const d of e.dofs) for (const t of map[d]) if (mn < top[t.eq]) top[t.eq] = mn;
+    }
+    for (const di of diaInfo) {
+      const mn = Math.min(...di.eq);
+      for (const q of di.eq) top[q] = Math.min(top[q], mn);
+    }
+    return top;
+  }, sparseKernel, sparseOrder);
   progress?.(`ประกอบเมทริกซ์ความแข็ง K · ${neq} สมการ`);
   for (const e of elems) {
     for (let a = 0; a < 12; a++) {
@@ -344,19 +354,26 @@ export function analyze(model: Model, progress?: (message: string) => void): Ana
     }
   }
   if (zeroEq.size) warnings.push(`ล็อก ${zeroEq.size} องศาอิสระที่ไม่มีความแข็ง (เช่น จุดต่อที่ปลดโมเมนต์ทุกชิ้นส่วน)`);
-  progress?.(`แยกตัวประกอบเมทริกซ์ K · ${K.size.toLocaleString('en-US')} ตำแหน่งใน Skyline`);
+  const kernel = solver === 'sparse' && sparseKernel ? 'wasm' : 'js';
+  const ordering = solver === 'sparse' && sparseOrder ? 'amd' : 'rcm';
+  const solverLabel = solver === 'skyline' ? 'Skyline' : `Sparse LDLᵀ · ${kernel === 'wasm' ? 'WASM' : 'JS'} · ${ordering.toUpperCase()}`;
+  progress?.(`แยกตัวประกอบเมทริกซ์ K · ${solverLabel}`);
   try {
     K.factor();
   } catch (err) {
     if (err instanceof SingularError) {
       const d = map.findIndex((ts) => ts.some((t) => t.eq === err.equation));
       const di = diaInfo.find((x) => x.eq.includes(err.equation));
-      const where = di ? `diaphragm ${di.id}` : `node ${model.nodes[Math.floor(d / 6)]?.id ?? '?'} ทิศ ${DOF_NAMES[d % 6]}`;
-      throw new ModelError(`โครงสร้างไม่เสถียร (เป็นกลไก) ที่ ${where} — ตรวจจุดรองรับ การปลดแรง หรือการต่อชิ้นส่วน`);
+      const node = d >= 0 ? model.nodes[Math.floor(d / 6)]?.id : undefined;
+      const dof = di ? ['UX', 'UY', 'RZ'][di.eq.indexOf(err.equation)] : DOF_NAMES[d % 6];
+      const where = di ? `diaphragm ${di.id}` : `จุดต่อ ${node ?? '?'}`;
+      const location = di ? { diaphragm: di.id, dof } : node ? { node, dof } : undefined;
+      throw new ModelError(`โครงสร้างไม่เสถียรที่ ${where}${dof ? ` · ${dof}` : ''} — ตรวจจุดรองรับ การปลดแรง หรือการต่อชิ้นส่วน`, location);
     }
     throw err;
   }
 
+  progress?.(`ตัวประกอบ K · ${K.size.toLocaleString('en-US')} ช่อง`);
   const solveCase = (caseId: string, name: string, selfWeight: number): LoadResult => {
     const F = new Float64Array(ndof);
     const Pnode = new Float64Array(ndof);
@@ -390,12 +407,15 @@ export function analyze(model: Model, progress?: (message: string) => void): Ana
     const local: Record<string, Float64Array> = {};
     const Racc = new Float64Array(ndof);
     const ug0 = new Float64Array(12);
-    for (const e of elems) {
+    const ends = new Float64Array(elems.length * 12);
+    const localDisplacements = new Float64Array(elems.length * 12);
+    for (const [index, e] of elems.entries()) {
       for (let a = 0; a < 12; a++) ug0[a] = disp[e.dofs[a]];
       const ug = e.T ? mulT(e.T, ug0, false) : ug0;
-      const ul = toLocal(e.R, ug, new Float64Array(12));
+      const start = index * 12;
+      const ul = toLocal(e.R, ug, localDisplacements.subarray(start, start + 12));
       const fe = feq[e.id];
-      const f = new Float64Array(12);
+      const f = ends.subarray(start, start + 12);
       for (let r = 0; r < 12; r++) {
         let s = 0;
         for (let c = 0; c < 12; c++) s += e.k[r * 12 + c] * ul[c];
@@ -439,16 +459,19 @@ export function analyze(model: Model, progress?: (message: string) => void): Ana
     cases[c.id] = solveCase(c.id, c.name, c.selfWeight ?? 0);
   }
   const combos: Record<string, LoadResult> = {};
+  const segmentCache: SegmentCache = new Map();
   for (const cb of model.combos) {
     if (!Object.keys(cb.factors).length) throw new ModelError(`combo ${cb.name}: ต้องมี Load Case อย่างน้อยหนึ่งรายการ`);
     for (const k of Object.keys(cb.factors)) if (!caseIds.has(k)) throw new ModelError(`combo ${cb.name}: ไม่พบ load case ${k}`);
-    combos[cb.id] = combine(cb.id, cb.name, Object.entries(cb.factors).map(([k, f]) => [cases[k], f]));
+    combos[cb.id] = combine(cb.id, cb.name, Object.entries(cb.factors).map(([k, f]) => [cases[k], f]), segmentCache);
   }
   if (model.combos.length) progress?.(`รวมผลเชิงเส้น ${model.combos.length} Load Combinations`);
-  return { cases, combos, stats: { nodes: nn, members: elems.length, dof: ndof, equations: neq, profile: K.size, ms: now() - t0, warnings } };
+  return { cases, combos, stats: { nodes: nn, members: elems.length, dof: ndof, equations: neq, profile: K.size, solver, kernel, ordering, ms: now() - t0, warnings } };
 }
 
-export function combine(id: string, name: string, parts: [LoadResult, number][]): LoadResult {
+type SegmentCache = Map<number, WeakMap<Seg, Seg>>;
+
+export function combine(id: string, name: string, parts: [LoadResult, number][], segmentCache?: SegmentCache): LoadResult {
   const first = parts[0][0];
   const disp = new Float64Array(first.disp.length);
   const end: Record<string, Float64Array> = {};
@@ -456,16 +479,36 @@ export function combine(id: string, name: string, parts: [LoadResult, number][])
   const segs: Record<string, Seg[]> = {};
   const reactions: Record<string, number[]> = {};
   const dia: NonNullable<LoadResult['dia']> = {};
-  for (const k of Object.keys(first.end)) { end[k] = new Float64Array(12); local[k] = new Float64Array(12); segs[k] = []; }
+  const members = Object.keys(first.end);
+  const ends = new Float64Array(members.length * 12);
+  const localDisplacements = new Float64Array(members.length * 12);
+  for (const [index, id] of members.entries()) {
+    const offset = index * 12;
+    end[id] = ends.subarray(offset, offset + 12);
+    local[id] = localDisplacements.subarray(offset, offset + 12);
+    segs[id] = [];
+  }
   for (const k of Object.keys(first.reactions)) reactions[k] = [0, 0, 0, 0, 0, 0];
   for (const [k, v] of Object.entries(first.dia ?? {})) dia[k] = { x: v.x, y: v.y, ux: 0, uy: 0, rz: 0 };
   for (const [r, f] of parts) {
+    if (f === 0) continue;
+    const cache = segmentCache?.get(f) ?? new WeakMap<Seg, Seg>();
+    segmentCache?.set(f, cache);
     for (let i = 0; i < disp.length; i++) disp[i] += f * r.disp[i];
     for (const k in r.end) {
       const a = end[k], b = r.end[k], la = local[k], lb = r.local[k];
       for (let i = 0; i < 12; i++) { a[i] += f * b[i]; la[i] += f * lb[i]; }
       const out = segs[k];
-      for (const s of r.segs[k]) out.push({ a: s.a, b: s.b, wa: [s.wa[0] * f, s.wa[1] * f, s.wa[2] * f, s.wa[3] * f], wb: [s.wb[0] * f, s.wb[1] * f, s.wb[2] * f, s.wb[3] * f] });
+      for (const s of r.segs[k]) {
+        let scaled = cache.get(s);
+        if (!scaled) {
+          const wa: Seg['wa'] = [s.wa[0] * f, s.wa[1] * f, s.wa[2] * f, s.wa[3] * f];
+          const wb: Seg['wb'] = [s.wb[0] * f, s.wb[1] * f, s.wb[2] * f, s.wb[3] * f];
+          scaled = { a: s.a, b: s.b, wa, wb };
+          cache.set(s, scaled);
+        }
+        out.push(scaled);
+      }
     }
     for (const k in r.reactions) for (let i = 0; i < 6; i++) reactions[k][i] += f * r.reactions[k][i];
     for (const k in r.dia ?? {}) { const d = r.dia![k]; dia[k].ux += f * d.ux; dia[k].uy += f * d.uy; dia[k].rz += f * d.rz; }

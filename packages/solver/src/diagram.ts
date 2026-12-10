@@ -22,6 +22,21 @@ export interface Stations {
 
 export type ForceKey = 'N' | 'V2' | 'V3' | 'T' | 'M2' | 'M3';
 
+/** Section forces at distance s along the flexible member, from its local i end. */
+export function memberSectionForces(result: LoadResult, memberId: string, s: number): Record<ForceKey, number> | undefined {
+  const F = result.end[memberId];
+  if (!F) return undefined;
+  const { R, I } = segResultants(result.segs[memberId] ?? [], s);
+  return {
+    N: -(F[0] + R[0]),
+    V2: -(F[1] + R[1]),
+    V3: -(F[2] + R[2]),
+    T: -(F[3] + R[3]),
+    M2: -(F[4] + s * F[2] + I[2]),
+    M3: -(F[5] - s * F[1] - I[1]),
+  };
+}
+
 /**
  * Internal forces along a member (sign convention: N tension +, M3 sagging +).
  * Deflection is the exact elastic curve: end displacements/rotations plus double integration of curvature.
@@ -36,22 +51,11 @@ export function memberStations(model: Model, res: LoadResult, memberId: string, 
   const { L, R } = memberAxes(pi, pj, m.angle ?? 0);
   const sec = lk.section.get(m.section)!;
   const mat = lk.material.get(m.material)!;
-  const F = res.end[memberId];
   const ul = res.local[memberId];
   const segs = res.segs[memberId] ?? [];
   const EI3 = mat.E * sec.I33, EI2 = mat.E * sec.I22;
 
-  const forces = (s: number) => {
-    const { R: Rs, I } = segResultants(segs, s);
-    return {
-      N: -(F[0] + Rs[0]),
-      V2: -(F[1] + Rs[1]),
-      V3: -(F[2] + Rs[2]),
-      T: -(F[3] + Rs[3]),
-      M2: -(F[4] + s * F[2] + I[2]),
-      M3: -(F[5] - s * F[1] - I[1]),
-    };
-  };
+  const forces = (s: number) => memberSectionForces(res, memberId, s)!;
   // ∫0^s (s − x) κ(x) dx, exact for piecewise polynomial moments
   const bps = breakpoints(segs, L);
   const doubleInt = (s: number, key: 'M3' | 'M2') => {

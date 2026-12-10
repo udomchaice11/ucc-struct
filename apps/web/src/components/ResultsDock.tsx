@@ -1,4 +1,3 @@
-import { useLayoutEffect, useRef } from 'react';
 import type { ForceKey, Model } from '@udomstr/solver';
 import type { Display, LabelDensity } from './Viewport';
 
@@ -27,21 +26,7 @@ export default function ResultsDock({ model, ready, pane, layer, display, axis, 
   onSource: (source: ResultSource) => void; onResult: (id: string) => void; onScale: (scale: number) => void; onValues: () => void; onLabelDensity: (density: LabelDensity) => void;
 }) {
   const options = source === 'case' ? model.cases : model.combos;
-  const dockRef = useRef<HTMLElement>(null);
-  useLayoutEffect(() => {
-    const dock = dockRef.current;
-    const shell = dock?.parentElement;
-    if (!dock || !shell) return;
-    const update = () => shell.style.setProperty('--workspace-controls-height', `${dock.offsetTop + dock.offsetHeight}px`);
-    const observer = new ResizeObserver(update);
-    update();
-    observer.observe(dock);
-    return () => {
-      observer.disconnect();
-      shell.style.removeProperty('--workspace-controls-height');
-    };
-  }, []);
-  return <section ref={dockRef} className="results-dock" aria-label="แท็บผลวิเคราะห์">
+  return <section className="results-dock" aria-label="แท็บผลวิเคราะห์">
     <div className="results-dock__layers" role="group" aria-label="ประเภทผล">
       {resultLayers.map(({ id, label }) => <button type="button" key={id} aria-pressed={layer === id} disabled={!ready && id !== 'model' && id !== 'loads'} onClick={() => onLayer(id)}>{label}</button>)}
     </div>

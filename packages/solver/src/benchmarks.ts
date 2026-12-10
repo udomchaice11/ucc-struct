@@ -1,4 +1,4 @@
-import { analyze } from './analyze';
+import { analyze, type AnalysisOptions } from './analyze';
 import { memberStations } from './diagram';
 import { defaultBuilding, generateBuilding } from './generate';
 import type { MemberLoad, Model, Section } from './types';
@@ -15,7 +15,7 @@ export interface Benchmark {
   title: string;
   detail: string;
   reference: string;
-  run: () => BenchItem[];
+  run: (options?: AnalysisOptions) => BenchItem[];
 }
 
 export const relErr = (computed: number, expected: number) =>
@@ -45,10 +45,10 @@ const loadTotal = (m: Model, l: MemberLoad) => {
 export const benchmarks: Benchmark[] = [
   {
     id: 'cantilever', title: 'คานยื่น รับแรงจุดที่ปลาย', detail: 'L = 3 m, P = 10 kN, EI = 16,000 kN·m²', reference: 'δ = PL³/3EI, M = PL',
-    run() {
+    run(options) {
       const L = 3, P = 10, EI = steel.E * sec.I33;
       const m = beam(L, [{ node: 'a', fix: FIX }], { nodalLoads: [{ case: 'P', node: 'b', F: [0, 0, -P, 0, 0, 0] }] });
-      const r = analyze(m).cases.P;
+      const r = analyze(m, undefined, options).cases.P;
       const st = memberStations(m, r, 'm');
       return [
         { label: 'ระยะแอ่นที่ปลาย', unit: 'mm', expected: ((P * L ** 3) / (3 * EI)) * 1000, computed: -r.disp[6 + 2] * 1000 },
@@ -59,10 +59,10 @@ export const benchmarks: Benchmark[] = [
   },
   {
     id: 'fixed-udl', title: 'คานยึดแน่นสองปลาย รับน้ำหนักแผ่สม่ำเสมอ', detail: 'L = 6 m, w = 12 kN/m', reference: 'M ปลาย = wL²/12, M กลาง = wL²/24, δ = wL⁴/384EI',
-    run() {
+    run(options) {
       const L = 6, w = 12, EI = steel.E * sec.I33;
       const m = beam(L, [{ node: 'a', fix: FIX }, { node: 'b', fix: FIX }], { memberLoads: [{ case: 'P', member: 'm', dir: 'GZ', w: -w }] });
-      const r = analyze(m).cases.P;
+      const r = analyze(m, undefined, options).cases.P;
       const st = memberStations(m, r, 'm', 21);
       return [
         { label: 'โมเมนต์ที่ปลาย', unit: 'kN·m', expected: (-w * L * L) / 12, computed: st.M3[0] },
@@ -73,10 +73,10 @@ export const benchmarks: Benchmark[] = [
   },
   {
     id: 'simple-udl', title: 'คานช่วงเดียวแบบธรรมดา รับน้ำหนักแผ่สม่ำเสมอ', detail: 'L = 8 m, w = 20 kN/m (pin + roller)', reference: 'M = wL²/8, δ = 5wL⁴/384EI, R = wL/2',
-    run() {
+    run(options) {
       const L = 8, w = 20, EI = steel.E * sec.I33;
       const m = beam(L, [{ node: 'a', fix: PIN }, { node: 'b', fix: ROLLER }], { memberLoads: [{ case: 'P', member: 'm', dir: 'GZ', w: -w }] });
-      const r = analyze(m).cases.P;
+      const r = analyze(m, undefined, options).cases.P;
       const st = memberStations(m, r, 'm', 21);
       return [
         { label: 'โมเมนต์กลางช่วง', unit: 'kN·m', expected: (w * L * L) / 8, computed: st.M3[10] },
@@ -87,11 +87,11 @@ export const benchmarks: Benchmark[] = [
   },
   {
     id: 'release', title: 'ปลดโมเมนต์ปลายคาน (propped cantilever)', detail: 'L = 6 m, w = 10 kN/m, ปลด M3 ที่ปลาย j', reference: 'M ยึด = wL²/8, M+ = 9wL²/128, R = 3wL/8 และ 5wL/8',
-    run() {
+    run(options) {
       const L = 6, w = 10;
       const m = beam(L, [{ node: 'a', fix: FIX }, { node: 'b', fix: FIX }], { memberLoads: [{ case: 'P', member: 'm', dir: 'GZ', w: -w }] });
       m.members[0].releases = { j: { M3: true } };
-      const r = analyze(m).cases.P;
+      const r = analyze(m, undefined, options).cases.P;
       const st = memberStations(m, r, 'm', 17);
       return [
         { label: 'โมเมนต์ที่ปลายยึด', unit: 'kN·m', expected: (-w * L * L) / 8, computed: st.M3[0] },
@@ -103,10 +103,10 @@ export const benchmarks: Benchmark[] = [
   },
   {
     id: 'triangle-ss', title: 'คานช่วงเดียวรับน้ำหนักสามเหลี่ยม', detail: 'L = 6 m, 0 → 12 kN/m', reference: 'R = wL/6, wL/3, Mmax = wL²/9√3',
-    run() {
+    run(options) {
       const L = 6, w = 12;
       const m = beam(L, [{ node: 'a', fix: PIN }, { node: 'b', fix: ROLLER }], { memberLoads: [{ case: 'P', member: 'm', dir: 'GZ', w: 0, w2: -w }] });
-      const r = analyze(m).cases.P;
+      const r = analyze(m, undefined, options).cases.P;
       const st = memberStations(m, r, 'm', 1201, false);
       return [
         { label: 'แรงปฏิกิริยาปลายน้อย', unit: 'kN', expected: (w * L) / 6, computed: r.reactions.a[2] },
@@ -117,10 +117,10 @@ export const benchmarks: Benchmark[] = [
   },
   {
     id: 'triangle-fixed', title: 'คานยึดแน่นรับน้ำหนักสามเหลี่ยม', detail: 'L = 6 m, 0 → 12 kN/m', reference: 'M = wL²/30 และ wL²/20',
-    run() {
+    run(options) {
       const L = 6, w = 12;
       const m = beam(L, [{ node: 'a', fix: FIX }, { node: 'b', fix: FIX }], { memberLoads: [{ case: 'P', member: 'm', dir: 'GZ', w: 0, w2: -w }] });
-      const st = memberStations(m, analyze(m).cases.P, 'm', 21);
+      const st = memberStations(m, analyze(m, undefined, options).cases.P, 'm', 21);
       return [
         { label: 'โมเมนต์ปลายน้อย', unit: 'kN·m', expected: (-w * L * L) / 30, computed: st.M3[0] },
         { label: 'โมเมนต์ปลายมาก', unit: 'kN·m', expected: (-w * L * L) / 20, computed: st.M3[20] },
@@ -129,10 +129,10 @@ export const benchmarks: Benchmark[] = [
   },
   {
     id: 'partial', title: 'น้ำหนักแผ่บางส่วน (ครึ่งช่วง)', detail: 'L = 8 m, w = 10 kN/m บนครึ่งซ้าย', reference: 'R = 3wL/8 และ wL/8',
-    run() {
+    run(options) {
       const L = 8, w = 10;
       const m = beam(L, [{ node: 'a', fix: PIN }, { node: 'b', fix: ROLLER }], { memberLoads: [{ case: 'P', member: 'm', dir: 'GZ', w: -w, a: 0, b: 0.5 }] });
-      const r = analyze(m).cases.P;
+      const r = analyze(m, undefined, options).cases.P;
       return [
         { label: 'แรงปฏิกิริยาซ้าย', unit: 'kN', expected: (3 * w * L) / 8, computed: r.reactions.a[2] },
         { label: 'แรงปฏิกิริยาขวา', unit: 'kN', expected: (w * L) / 8, computed: r.reactions.b[2] },
@@ -141,10 +141,10 @@ export const benchmarks: Benchmark[] = [
   },
   {
     id: 'torque', title: 'คานยื่นรับแรงบิดแผ่ (จากพื้นยื่น)', detail: 'L = 4 m, t = 5 kN·m/m, GJ = 770 kN·m²', reference: 'T = tL, φ = tL²/2GJ',
-    run() {
+    run(options) {
       const L = 4, t = 5, GJ = steel.G * sec.J;
       const m = beam(L, [{ node: 'a', fix: FIX }], { memberLoads: [{ case: 'P', member: 'm', dir: 'T', w: t }] });
-      const r = analyze(m).cases.P;
+      const r = analyze(m, undefined, options).cases.P;
       return [
         { label: 'แรงบิดปฏิกิริยา', unit: 'kN·m', expected: -t * L, computed: r.reactions.a[3] },
         { label: 'มุมบิดที่ปลาย', unit: 'mrad', expected: ((t * L * L) / (2 * GJ)) * 1000, computed: r.disp[6 + 3] * 1000 },
@@ -152,8 +152,31 @@ export const benchmarks: Benchmark[] = [
     },
   },
   {
+    id: 'continuous-udl', title: 'คานต่อเนื่องสองช่วงเท่ากัน รับน้ำหนักแผ่สม่ำเสมอ',
+    detail: 'L = 6 m ต่อช่วง, w = 12 kN/m', reference: 'ทฤษฎีสามโมเมนต์ · M กลางรองรับ = −wL²/8, R ริม = 3wL/8, R กลาง = 5wL/4',
+    run(options) {
+      const L = 6, w = 12;
+      const m = base({
+        nodes: ['a', 'b', 'c'].map((id, index) => ({ id, x: index * L, y: 0, z: 0 })),
+        members: [
+          { id: 'ab', i: 'a', j: 'b', section: 'X', material: 'S' },
+          { id: 'bc', i: 'b', j: 'c', section: 'X', material: 'S' },
+        ],
+        supports: [{ node: 'a', fix: PIN }, { node: 'b', fix: ROLLER }, { node: 'c', fix: ROLLER }],
+        memberLoads: ['ab', 'bc'].map((member) => ({ case: 'P', member, dir: 'GZ', w: -w })),
+      });
+      const result = analyze(m, undefined, options).cases.P;
+      const forces = memberStations(m, result, 'bc', 3, false);
+      return [
+        { label: 'โมเมนต์ที่จุดรองรับกลาง', unit: 'kN·m', expected: -w * L ** 2 / 8, computed: forces.M3[0] },
+        { label: 'แรงปฏิกิริยาที่จุดรองรับริม', unit: 'kN', expected: 3 * w * L / 8, computed: result.reactions.c[2] },
+        { label: 'แรงปฏิกิริยาที่จุดรองรับกลาง', unit: 'kN', expected: 5 * w * L / 4, computed: result.reactions.b[2] },
+      ];
+    },
+  },
+  {
     id: 'portal', title: 'โครงข้อแข็ง portal ฐานยึดแน่น รับแรงด้านข้าง', detail: 'h = 3.5 m, L = 6 m, P = 50 kN, Ic = Ib', reference: 'Slope-deflection (ไม่คิดการหดตัวตามแกน)',
-    run() {
+    run(options) {
       const h = 3.5, L = 6, P = 50, E = 25e6, I = 5.4e-3;
       const m: Model = base({
         materials: [{ id: 'C', name: 'C', E, G: E / 2.4, gamma: 0 }],
@@ -167,7 +190,7 @@ export const benchmarks: Benchmark[] = [
         supports: [{ node: 'A', fix: FIX }, { node: 'D', fix: FIX }],
         nodalLoads: [{ case: 'P', node: 'B', F: [P, 0, 0, 0, 0, 0] }],
       });
-      const r = analyze(m).cases.P;
+      const r = analyze(m, undefined, options).cases.P;
       const a = (2 * E * I) / h, b = (6 * E * I) / L;
       const delta = (P * h * h * (2 * a + b)) / (6 * a * (a + 2 * b));
       const theta = (3 * a * delta) / (h * (2 * a + b));
@@ -181,9 +204,9 @@ export const benchmarks: Benchmark[] = [
   },
   {
     id: 'building-equilibrium', title: 'อาคาร 3 มิติ: สมดุลแรงทั้งระบบ', detail: 'พื้นสองทาง (สามเหลี่ยม/คางหมู), พื้นยื่น, ผนัง, diaphragm', reference: 'ΣR = ΣP (สมดุลสถิตย์)',
-    run() {
+    run(options) {
       const m = generateBuilding(defaultBuilding);
-      const res = analyze(m);
+      const res = analyze(m, undefined, options);
       const secs = new Map(m.sections.map((x) => [x.id, x]));
       const nodes = new Map(m.nodes.map((n) => [n.id, n]));
       let wDL = 0, wSDL = 0;
@@ -208,9 +231,9 @@ export const benchmarks: Benchmark[] = [
   },
   {
     id: 'diaphragm', title: 'Rigid diaphragm: ทุกจุดในชั้นเลื่อนเท่ากัน', detail: 'แรงลม WX บนอาคารสมมาตร', reference: 'u = Ux − (y − yc)·Rz',
-    run() {
+    run(options) {
       const m = generateBuilding({ ...defaultBuilding, cantilever: { xNeg: 0, xPos: 0, yNeg: 0, yPos: 0 } });
-      const r = analyze(m).cases.WX;
+      const r = analyze(m, undefined, options).cases.WX;
       const idx = (id: string) => m.nodes.findIndex((n) => n.id === id);
       const d = r.dia!['D-Roof'];
       return [
@@ -221,9 +244,9 @@ export const benchmarks: Benchmark[] = [
   },
   {
     id: 'combo', title: 'การรวมน้ำหนักบรรทุก (superposition)', detail: 'U2 = 1.2(DL + SDL) + 1.6LL ที่ยอดอาคาร', reference: 'ผลรวมเชิงเส้นของ load case',
-    run() {
+    run(options) {
       const m = generateBuilding(defaultBuilding);
-      const res = analyze(m);
+      const res = analyze(m, undefined, options);
       const k = m.nodes.length - 1;
       const z = (id: string) => res.cases[id].disp[k * 6 + 2];
       return [{ label: 'Uz ยอดอาคาร (U2)', unit: 'mm', expected: (1.2 * (z('DL') + z('SDL')) + 1.6 * z('LL')) * 1000, computed: res.combos.U2.disp[k * 6 + 2] * 1000 }];
