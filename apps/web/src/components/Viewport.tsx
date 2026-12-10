@@ -26,6 +26,8 @@ export const defaultViewOpts: ViewOpts = { extrude: false, shrink: false, grid: 
 export interface ViewportProps {
   model: Model;
   result: LoadResult | null;
+  modalShape?: Float64Array;
+  modalPlaying?: boolean;
   units?: UnitSys;
   reactionView?: ReactionView;
   lateralCase?: string;
@@ -125,6 +127,8 @@ class Ctl {
   controls: OrbitControls;
   dyn = new THREE.Group();
   stat = new THREE.Group();
+  modalLayer = new THREE.Group();
+  modeGeometry?: { position: THREE.BufferAttribute; base: Float32Array; offset: Float32Array };
   mats: LineMaterial[] = [];
   gizmo = new THREE.Scene();
   gizmoCam = new THREE.OrthographicCamera(-1.7, 1.7, 1.7, -1.7, 0.1, 10);
@@ -185,7 +189,7 @@ class Ctl {
     const sun = new THREE.DirectionalLight(0xffffff, 0.9);
     sun.position.set(0.6, -1, 1.4);
     this.scene.add(sun);
-    this.scene.add(this.stat, this.dyn);
+    this.scene.add(this.stat, this.dyn, this.modalLayer);
     this.ro = new ResizeObserver(() => this.resize());
     this.ro.observe(host);
     this.resize();
@@ -201,6 +205,7 @@ class Ctl {
     const loop = () => {
       this.raf = requestAnimationFrame(loop);
       this.controls.update();
+      if (this.props?.modalPlaying) this.drawMode(Math.sin(performance.now() * Math.PI / 850));
       this.draw();
     };
     loop();
@@ -530,6 +535,9 @@ class Ctl {
       this.computeBounds(model);
       if (first || props.hero) this.setView(props.view ?? '3d');
     }
+    if (prev?.modalShape !== props.modalShape || (props.modalShape && (prev.model !== model || theme !== (prev.theme ?? 'light')))) {
+      this.setMode(model, props.modalShape);
+    } else if (prev?.modalPlaying && !props.modalPlaying) this.drawMode(1);
     const ssig = [model, opts.grid, opts.stories, opts.supports, props.isolate, (props.isolate ? props.selected ?? [] : []).join('|'), props.focusZ, theme, props.clipZ];
     if (!this.staticSig || ssig.some((v, i) => v !== this.staticSig![i])) {
       this.staticSig = ssig;
@@ -569,6 +577,46 @@ class Ctl {
     if (this.lastSig && sig.every((v, i) => v === this.lastSig![i])) return;
     this.lastSig = sig;
     this.buildDynamic(opts);
+  }
+
+  private setMode(model: Model, shape?: Float64Array) {
+    this.clear(this.modalLayer);
+    this.modeGeometry = undefined;
+    if (!shape || shape.length !== model.nodes.length * 6) return;
+    const nodeIndex = new Map(model.nodes.map((node, i) => [node.id, i * 6]));
+    let largest = 0;
+    for (const offset of nodeIndex.values()) largest = Math.max(largest, Math.hypot(shape[offset], shape[offset + 1], shape[offset + 2]));
+    if (largest <= 0) return;
+    const scale = (this.size * 0.09) / largest;
+    const base: number[] = [], offset: number[] = [];
+    const add = (a: string, b: string, ends?: [Point, Point]) => {
+      for (const [k, id] of [a, b].entries()) {
+        const node = this.nodesById.get(id)!, d = nodeIndex.get(id)!;
+        base.push(...(ends?.[k] ?? [node.x, node.y, node.z]));
+        offset.push(shape[d] * scale, shape[d + 1] * scale, shape[d + 2] * scale);
+      }
+    };
+    for (const member of model.members) {
+      const a = this.nodesById.get(member.i), b = this.nodesById.get(member.j);
+      if (a && b) add(member.i, member.j, memberEnds(a, b, member.offset));
+    }
+    for (const shell of model.shells ?? []) for (let i = 0; i < 4; i++) add(shell.nodes[i], shell.nodes[(i + 1) % 4]);
+    const geometry = new THREE.BufferGeometry();
+    const position = new THREE.BufferAttribute(Float32Array.from(base), 3).setUsage(THREE.DynamicDrawUsage);
+    geometry.setAttribute('position', position);
+    const lines = new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({ color: this.theme === 'light' ? 0xc0364c : 0xff8a94, depthTest: false }));
+    lines.frustumCulled = false;
+    lines.renderOrder = 10;
+    this.modeGeometry = { position, base: Float32Array.from(base), offset: Float32Array.from(offset) };
+    this.modalLayer.add(lines);
+    this.drawMode(1);
+  }
+
+  private drawMode(factor: number) {
+    if (!this.modeGeometry) return;
+    const { position, base, offset } = this.modeGeometry;
+    for (let i = 0; i < base.length; i++) position.array[i] = base[i] + factor * offset[i];
+    position.needsUpdate = true;
   }
 
   computeBounds(model: Model) {
@@ -1377,6 +1425,7 @@ class Ctl {
     this.ro.disconnect();
     this.clear(this.dyn);
     this.clear(this.stat);
+    this.clear(this.modalLayer);
     this.controls.dispose();
     this.renderer.dispose();
     this.renderer.domElement.remove();

@@ -3,6 +3,7 @@ import { segEquivalent } from './loads';
 import { SingularError } from './skyline';
 import { createLinearSystem, type LinearSolver, type SparseKernel, type SparseOrdering } from './linearSystem';
 import { prepareShell } from './shell';
+import { solveModes } from './modal';
 import type { AnalysisResult, LoadResult, MemberDef, Model, NodeDef, Seg, ShellForces } from './types';
 
 const DOF_NAMES = ['UX', 'UY', 'UZ', 'RX', 'RY', 'RZ'];
@@ -208,13 +209,22 @@ export function rcmOrder(n: number, edges: (add: (a: number, b: number) => void)
   return order.reverse();
 }
 
+export interface ModalOptions {
+  count: number;
+  factors?: Record<string, number>;
+  masses?: Record<string, number>;
+  /** Full gravity loads when only a subset of static cases is scheduled. */
+  loads?: Pick<Model, 'cases' | 'nodalLoads' | 'memberLoads' | 'shellLoads'>;
+}
+
 export interface AnalysisOptions {
   solver?: LinearSolver;
   sparseKernel?: SparseKernel;
   sparseOrder?: SparseOrdering;
+  modal?: ModalOptions;
 }
 
-export function analyze(model: Model, progress?: (message: string) => void, { solver = 'skyline', sparseKernel, sparseOrder }: AnalysisOptions = {}): AnalysisResult {
+export function analyze(model: Model, progress?: (message: string) => void, { solver = 'skyline', sparseKernel, sparseOrder, modal }: AnalysisOptions = {}): AnalysisResult {
   const staleCfdWind = Object.entries(model.meta?.cfdWind ?? {}).find(([, item]) => item.stale);
   if (staleCfdWind) throw new ModelError(`${staleCfdWind[0]}: คำนวณ CFD ใหม่ให้ตรงกับกรอบอาคารและระดับชั้นก่อน Run`);
   if (model.meta?.lateral?.seismicInputError) throw new ModelError(model.meta.lateral.seismicInputError);
@@ -443,6 +453,65 @@ export function analyze(model: Model, progress?: (message: string) => void, { so
   }
 
   progress?.(`ตัวประกอบ K · ${K.size.toLocaleString('en-US')} ช่อง`);
+  const modalResult = modal ? (() => {
+    if (!Number.isInteger(modal.count) || modal.count < 1 || modal.count > 24) throw new ModelError('Modal รองรับการขอผลครั้งละ 1–24 โหมด');
+    const masses = new Float64Array(nn);
+    if (modal.masses) {
+      for (const [id, value] of Object.entries(modal.masses)) {
+        const node = nodeIndex.get(id);
+        if (node === undefined || !Number.isFinite(value) || value < 0) throw new ModelError(`Modal: ตรวจมวลของจุดต่อ ${id}`, { node: id });
+        masses[node] = value;
+      }
+    } else {
+      const massModel = modal.loads ? { ...model, ...modal.loads } : model;
+      const factors = modal.factors ?? model.meta?.massFactors ?? model.meta?.lateral?.seismic?.massSource
+        ?? Object.fromEntries(massModel.cases.filter((c) => c.kind === 'dead' || c.kind === 'superdead').map((c) => [c.id, 1]));
+      for (const [caseId, factor] of Object.entries(factors)) {
+        if (factor === 0) continue;
+        const loadCase = massModel.cases.find((c) => c.id === caseId);
+        if (!loadCase || !Number.isFinite(factor) || factor < 0 || ['wind', 'seismic'].includes(loadCase.kind)) {
+          throw new ModelError(`Modal: ตรวจ Load Case ${caseId} และตัวคูณ Mass Source`);
+        }
+        const scale = factor / 9.80665;
+        for (const load of massModel.nodalLoads) {
+          if (load.case !== caseId) continue;
+          const node = nodeIndex.get(load.node);
+          if (node === undefined) throw new ModelError(`Modal: ไม่พบจุดต่อ ${load.node}`, { node: load.node });
+          masses[node] -= load.F[2] * scale;
+        }
+        const segs = caseSegments(massModel, caseId, loadCase.selfWeight ?? 0, axes);
+        for (const e of elems) for (const s of segs[e.id]) {
+          const w1 = -(s.wa[0] * e.R[2] + s.wa[1] * e.R[5] + s.wa[2] * e.R[8]) * scale;
+          const w2 = -(s.wb[0] * e.R[2] + s.wb[1] * e.R[5] + s.wb[2] * e.R[8]) * scale;
+          const length = s.b - s.a;
+          const total = length * (w1 + w2) / 2;
+          const endJ = (s.a * total + length * length * (w1 + 2 * w2) / 6) / e.L;
+          masses[e.ni] += total - endJ;
+          masses[e.nj] += endJ;
+        }
+        const normalLoads = new Map<string, number>();
+        for (const load of massModel.shellLoads ?? []) {
+          if (load.case !== caseId) continue;
+          const e = shellsById.get(load.shell);
+          if (!e || !Number.isFinite(load.pressure)) throw new ModelError(`Modal: ตรวจแรงบน Shell ${load.shell}`);
+          normalLoads.set(e.id, (normalLoads.get(e.id) ?? 0) + load.pressure * (load.dir === 'GZ' ? 1 : e.normal[2]));
+        }
+        for (const e of shells) {
+          const pressure = (loadCase.selfWeight ?? 0) * e.weightPerArea - (normalLoads.get(e.id) ?? 0);
+          for (let k = 0; k < 4; k++) masses[e.joints[k]] += pressure * e.weights[k] * scale;
+        }
+      }
+    }
+    for (const [node, mass] of masses.entries()) {
+      if (!Number.isFinite(mass) || mass < -1e-9) throw new ModelError(`Modal: มวลที่จุดต่อ ${model.nodes[node].id} ติดลบหรือไม่จำกัด`, { node: model.nodes[node].id });
+      if (!(mass > 0)) continue;
+      for (let q = 0; q < 3; q++) if (map[node * 6 + q].some((term) => zeroEq.has(term.eq))) {
+        throw new ModelError(`Modal: จุดต่อ ${model.nodes[node].id} มีมวลและไม่มีความแข็งในทิศ ${DOF_NAMES[q]}`, { node: model.nodes[node].id, dof: DOF_NAMES[q] });
+      }
+    }
+    progress?.(`Modal · คำนวณรูปโหมดจากเมทริกซ์มวลที่จุดต่อ · ขอ ${modal.count} โหมด`);
+    return solveModes(K, neq, map, masses, modal.count, progress);
+  })() : undefined;
   const solveCase = (caseId: string, name: string, selfWeight: number): LoadResult => {
     const F = new Float64Array(ndof);
     const Pnode = new Float64Array(ndof);
@@ -557,7 +626,7 @@ export function analyze(model: Model, progress?: (message: string) => void, { so
     combos[cb.id] = combine(cb.id, cb.name, Object.entries(cb.factors).map(([k, f]) => [cases[k], f]), segmentCache);
   }
   if (model.combos.length) progress?.(`รวมผลเชิงเส้น ${model.combos.length} Load Combinations`);
-  return { cases, combos, stats: { nodes: nn, members: elems.length, ...(shellCount ? { shells: shellCount } : {}), dof: ndof, equations: neq, profile: K.size, solver, kernel, ordering, ms: now() - t0, warnings } };
+  return { cases, combos, ...(modalResult ? { modal: modalResult } : {}), stats: { nodes: nn, members: elems.length, ...(shellCount ? { shells: shellCount } : {}), dof: ndof, equations: neq, profile: K.size, solver, kernel, ordering, ms: now() - t0, warnings } };
 }
 
 type SegmentCache = Map<number, WeakMap<Seg, Seg>>;

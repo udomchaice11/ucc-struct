@@ -230,6 +230,7 @@ export interface ModelMeta {
   cfdWind?: Record<string, { summary: CfdWindSummary; stale?: boolean }>;
   foundations?: FoundationAssignment[];
   ptErrors?: string[];
+  massFactors?: Record<string, number>;
   mode?: 'building' | 'general' | 'bridge';
   gridX?: { label: string; x: number }[];
   gridY?: { label: string; y: number }[];
@@ -324,8 +325,23 @@ export interface AnalysisStats {
   warnings: string[];
 }
 
+export interface ModalResult {
+  /** Active mass for global X, Y and Z (kN·s²/m). */
+  totalMass: number[];
+  iterations: number;
+  modes: {
+    period: number;
+    frequency: number;
+    displacement: Float64Array;
+    participation: number[];
+    massRatio: number[];
+    error: number;
+  }[];
+}
+
 export interface AnalysisResult {
   cases: Record<string, LoadResult>;
   combos: Record<string, LoadResult>;
   stats: AnalysisStats;
+  modal?: ModalResult;
 }

@@ -706,9 +706,12 @@ export function applyOps(base: Model, ops: Op[]): { model: Model; warnings: stri
     }
   }
   const source = [...ops].reverse().find((item) => item.op === 'massSource');
-  if (source?.factors) {
-    const error = applyMassSource(m, source.factors);
-    if (error) warnings.push(error);
+  if (source) {
+    m.meta = { ...m.meta, massFactors: source.factors ?? undefined };
+    if (source.factors && m.meta.lateral?.seismic) {
+      const error = applyMassSource(m, source.factors);
+      if (error) warnings.push(error);
+    }
   }
   const cfdRecords = m.meta?.cfdWind;
   if (cfdRecords) {

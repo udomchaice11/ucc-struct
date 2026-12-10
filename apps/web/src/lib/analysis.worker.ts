@@ -1,6 +1,6 @@
-import { analyze, ModelError, wasmAmdOrdering, wasmSparseKernel, type AnalysisLocation, type AnalysisResult, type LinearSolver, type Model } from '@udomstr/solver';
+import { analyze, ModelError, wasmAmdOrdering, wasmSparseKernel, type AnalysisLocation, type AnalysisResult, type LinearSolver, type ModalOptions, type Model } from '@udomstr/solver';
 
-export type AnalysisJob = { model: Model; solver: LinearSolver };
+export type AnalysisJob = { model: Model; solver: LinearSolver; modal?: ModalOptions };
 export type AnalysisReply = { ok: true; a: AnalysisResult } | { ok: false; error: string; location?: AnalysisLocation };
 export type AnalysisMessage = { type: 'log'; message: string } | { type: 'done'; reply: AnalysisReply };
 
@@ -12,6 +12,7 @@ function resultBuffers(result: AnalysisResult): ArrayBuffer[] {
     Object.values(load.end).forEach(use);
     Object.values(load.local).forEach(use);
   }
+  for (const mode of result.modal?.modes ?? []) use(mode.displacement);
   return [...buffers];
 }
 
@@ -36,7 +37,7 @@ self.onmessage = async ({ data }: MessageEvent<AnalysisJob>) => {
       if (ordering.status === 'fulfilled' && typeof globalThis.crypto !== 'undefined') sparseOrder = wasmAmdOrdering(ordering.value);
       else log('เริ่ม AMD ไม่ได้ · จัดลำดับด้วย Reverse Cuthill–McKee ในรอบนี้');
     }
-    const a = analyze(data.model, log, { solver: data.solver, sparseKernel, sparseOrder });
+    const a = analyze(data.model, log, { solver: data.solver, sparseKernel, sparseOrder, modal: data.modal });
     self.postMessage({ type: 'done', reply: { ok: true, a } } satisfies AnalysisMessage, { transfer: resultBuffers(a) });
   } catch (error) {
     const reply: AnalysisReply = {

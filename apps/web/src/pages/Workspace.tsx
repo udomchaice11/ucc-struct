@@ -52,7 +52,7 @@ import { UNIT_SYS, unitOf, type UnitSys } from '../lib/units';
 
 const WindCfd = lazy(() => import('../components/WindCfd'));
 
-type Form = 'replicate' | 'beamGroups' | 'tables' | 'runCases' | 'snap' | 'diaphragm' | 'foundations' | 'modelCheck' | 'runLog' | 'designCode' | 'massSource' | 'ptLayout' | 'memberLoads' | 'lateral' | 'windCfd' | 'roof' | 'loadDefinitions' | 'memberName' | 'reactions' | 'model' | 'grid' | 'materials' | 'sections' | 'loads' | 'groups' | 'analysis' | 'bench' | 'modules' | 'shortcuts' | 'about' | 'plans' | 'checks' | 'ai' | 'slabs' | 'start' | 'seismicRegulation';
+type Form = 'replicate' | 'beamGroups' | 'tables' | 'runCases' | 'snap' | 'diaphragm' | 'foundations' | 'modelCheck' | 'runLog' | 'designCode' | 'massSource' | 'modal' | 'ptLayout' | 'memberLoads' | 'lateral' | 'windCfd' | 'roof' | 'loadDefinitions' | 'memberName' | 'reactions' | 'model' | 'grid' | 'materials' | 'sections' | 'loads' | 'groups' | 'analysis' | 'bench' | 'modules' | 'shortcuts' | 'about' | 'plans' | 'checks' | 'ai' | 'slabs' | 'start' | 'seismicRegulation';
 type Pane = 0 | 1;
 type PaneDisplay = { display: Display; displacement?: DisplacementAxis; choice: { source: ResultSource; id: string } };
 const freshPane = (): PaneDisplay => ({ display: 'none', choice: { source: 'combo', id: 'U2' } });
@@ -243,20 +243,26 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
   const model = useMemo(() => analysisLevel == null ? full : floorModel(full, analysisLevel), [full, analysisLevel]);
   const [runCases, setRunCases] = useState<string[] | null>(null);
   const [linearSolver, setLinearSolver] = useState<LinearSolver>('skyline');
+  const [modalCount, setModalCount] = useState(0);
+  const [modeIndex, setModeIndex] = useState(0);
+  const [modalPlaying, setModalPlaying] = useState(false);
+  const modesToRun = runDim === 'XY' ? 0 : modalCount;
   const [hadResults, setHadResults] = useState(false);
   const runModel = useMemo(() => analysisSubset(model, runCases), [model, runCases]);
   const [overlayPane, setOverlayPane] = useState<Pane>(1);
-  type RunRequest = { source: Model; input: Model; dimension: '3D' | 'XY'; solver: LinearSolver };
+  type RunRequest = { source: Model; input: Model; dimension: '3D' | 'XY'; solver: LinearSolver; modal?: AnalysisJob['modal'] };
   const [requestedRun, setRequestedRun] = useState<RunRequest | null>(null);
   const [completedRun, setCompletedRun] = useState<{ request: RunRequest; reply: AnalysisReply } | null>(null);
   const [checked, setChecked] = useState<{ model: Model; errors: ModelIssue[] } | null>(null);
   const check = checked?.model === model ? checked : null;
   const [runLog, setRunLog] = useState<{ elapsed: number; message: string }[]>([]);
-  const currentRun = requestedRun?.source === full && requestedRun.input === runModel && requestedRun.dimension === runDim && requestedRun.solver === linearSolver ? requestedRun : null;
+  const currentRun = requestedRun?.source === full && requestedRun.input === runModel && requestedRun.dimension === runDim
+    && requestedRun.solver === linearSolver && (requestedRun.modal?.count ?? 0) === modesToRun ? requestedRun : null;
   const resetAnalysis = () => {
     setRequestedRun(null);
     setCompletedRun(null);
     setDesignOn(false);
+    closeForm('modal'); setModeIndex(0); setModalPlaying(false);
     setPaneDisplays((state) => state.map((pane) => ({ ...pane, display: 'none', displacement: undefined })) as [PaneDisplay, PaneDisplay]);
     setReport(false);
   };
@@ -278,7 +284,11 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
     closeForm('modelCheck'); closeForm('runCases');
     openForm('runLog');
     setRunLog([{ elapsed: 0, message: `Check Model ผ่าน · เริ่มวิเคราะห์ ${runModel.cases.map((item) => item.id).join(', ')}` }]);
-    setRequestedRun({ source: full, input: runModel, dimension: runDim, solver: linearSolver });
+    const modal = modesToRun ? {
+      count: modesToRun,
+      loads: runCases ? { cases: full.cases, nodalLoads: full.nodalLoads, memberLoads: full.memberLoads, shellLoads: full.shellLoads } : undefined,
+    } : undefined;
+    setRequestedRun({ source: full, input: runModel, dimension: runDim, solver: linearSolver, modal });
   };
   useEffect(() => {
     if (requestedRun && !currentRun) {
@@ -329,7 +339,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
       };
       worker.onerror = (event) => finish({ ok: false, error: event.message || 'เริ่มงานวิเคราะห์ในเบราว์เซอร์ไม่สำเร็จ' });
       worker.onmessageerror = () => finish({ ok: false, error: 'รับผลวิเคราะห์จากเบราว์เซอร์ไม่สำเร็จ' });
-      worker.postMessage({ model: currentRun.input, solver: currentRun.solver } satisfies AnalysisJob);
+      worker.postMessage({ model: currentRun.input, solver: currentRun.solver, modal: currentRun.modal } satisfies AnalysisJob);
     } catch (error) {
       finish({ ok: false, error: error instanceof Error ? error.message : String(error) });
     }
@@ -344,6 +354,14 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
     resetAnalysis();
   };
   const a = reply?.ok ? reply.a : null;
+  const showModal = () => {
+    if (!a?.modal) return;
+    closeForm('runLog');
+    setModalPlaying(false);
+    open3d();
+    setPaneDisplays((state) => changePane(state, 0, { ...state[0], display: 'none', displacement: undefined }));
+    openForm('modal');
+  };
   const ds = useMemo(() => (designOn && a ? designAll(model, a, designCode) : null), [designOn, a, model, designCode]);
   const designReady = !!a && model.combos.some((item) => item.kind === 'strength') && model.combos.every((item) => !!a.combos[item.id]);
   const startDesign = () => {
@@ -838,7 +856,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
       { label: 'กลุ่มชิ้นส่วน (Groups)…', run: () => openForm('groups') },
       { label: 'หลังคาจั่ว…', run: () => openForm('roof'), disabled: !!imported || manual },
       { label: 'ฐานรากและกลุ่มเสาเข็ม…', run: () => openForm('foundations') },
-      { label: 'Mass Source · มวลแผ่นดินไหว…', run: () => openForm('massSource') },
+      { label: 'Mass Source · ที่มาของมวล…', run: () => openForm('massSource') },
       { label: 'ระบบพื้นและพื้นรายช่อง (Slabs)…', run: () => openForm('slabs') },
       { label: 'โมเดลและประวัติการแก้ไข…', run: () => openForm('model') },
     ] },
@@ -904,6 +922,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
       { label: 'เลือก Load Cases ที่จะรัน…', disabled: analysisPending, run: () => openForm('runCases') },
       { label: 'รันวิเคราะห์', icon: <Play size={14} />, run: runAnalysis, disabled: analysisPending },
       { label: 'Run Log…', run: () => openForm('runLog'), disabled: !runLog.length },
+      { label: 'คาบและรูปโหมด (Modal)…', run: showModal, disabled: !a?.modal },
       { sep: true },
       { label: analysisPending ? 'ยกเลิกการวิเคราะห์' : 'ล้างผลวิเคราะห์', run: stopAnalysis, disabled: !currentRun },
       { label: 'ผลวิเคราะห์ · drift · แรงปฏิกิริยา…', run: () => openForm('analysis'), disabled: !a },
@@ -997,6 +1016,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
     const overlay = overlayPane === win;
     const options = paneOpts[win];
     return <Viewport model={full} result={value} display={pane.display} scale={scales[win]} selected={selected} labelDensity={densities[win]} onSelect={onPick} view={win === 1 ? 'top' : views[win]} units={units}
+      modalShape={win === 0 && forms.includes('modal') ? a?.modal?.modes[modeIndex]?.displacement : undefined} modalPlaying={win === 0 && forms.includes('modal') && modalPlaying}
       lateralCase={overlay && forms.includes('lateral') ? lateralCase : undefined} displacement={pane.display === 'none' ? pane.displacement : undefined}
       resultModel={model} slabGrid={paneGrid[win]} isolate={isolated[win]} zoomSelection={zoom[win]}
       appliedCase={overlay && forms.includes('memberLoads') && showAppliedLoads ? appliedCaseId : undefined} appliedMode={appliedMode}
@@ -1287,6 +1307,9 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
         footer={<><button className="btn" onClick={inspectModel}>ตรวจอีกครั้ง</button><button className="btn btn-primary" disabled={!check || !!check.errors.length || analysisPending} onClick={runAnalysis}>เริ่มวิเคราะห์</button></>}>
         <SelectField<LinearSolver> label="ตัวแก้สมการ" value={linearSolver} onChange={setLinearSolver} disabled={analysisPending}
           options={[{ v: 'skyline', l: 'Skyline (ค่าตั้งต้น)' }, { v: 'sparse', l: 'Sparse LDLᵀ' }]} />
+        {!xy && <SelectField<number> label="จำนวนโหมด (Modal)" value={modalCount} onChange={setModalCount} disabled={analysisPending}
+          options={[{ v: 0, l: 'วิเคราะห์สถิต' }, { v: 3, l: 'สถิต + 3 โหมด' }, { v: 6, l: 'สถิต + 6 โหมด' }, { v: 12, l: 'สถิต + 12 โหมด' }, { v: 24, l: 'สถิต + 24 โหมด' }]} />}
+        {!xy && modalCount > 0 && <button className="btn" onClick={() => openForm('massSource')}>ดู Mass Source</button>}
         <button className="btn" disabled={analysisPending} onClick={() => openForm('runCases')}>Load Cases ที่จะรัน ({runModel.cases.length}/{model.cases.length})</button>
         <p>{xy ? 'พื้น XY' : 'โครง 3D'} · {model.nodes.length} จุดต่อ · {model.members.length} ชิ้นส่วน · {model.supports.length} จุดรองรับ</p>
         {!check ? <p className="warn">โมเดลหรือระนาบวิเคราะห์เปลี่ยนแล้ว กดตรวจอีกครั้ง</p>
@@ -1295,12 +1318,27 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
         {warnings.length > 0 && <ul>{warnings.map((warning, index) => <li className="warn" key={index}>{warning}</li>)}</ul>}
       </FloatWin>}
       {forms.includes('runLog') && <FloatWin title="Run Log · บันทึกการวิเคราะห์" onClose={() => closeForm('runLog')} x={110} y={130} width={560}
-        footer={<>{analysisPending && <button className="btn" onClick={stopAnalysis}>ยกเลิกรอบนี้</button>}<button className="btn" onClick={() => closeForm('runLog')}>ปิดบันทึก</button></>}>
+        footer={<>{analysisPending && <button className="btn" onClick={stopAnalysis}>ยกเลิกรอบนี้</button>}{a?.modal && <button className="btn btn-primary" onClick={showModal}>ดูคาบและรูปโหมด</button>}<button className="btn" onClick={() => closeForm('runLog')}>ปิดบันทึก</button></>}>
         <p role="status" className={analysisError ? 'err' : ''}>{analysisPending ? 'กำลังวิเคราะห์' : analysisError ? 'วิเคราะห์ไม่ได้' : a ? 'วิเคราะห์เสร็จ' : 'บันทึกจากรอบล่าสุด'}</p>
         {reply?.ok === false && reply.location && <button className="btn" onClick={() => focusAnalysisLocation(reply.location!)}>ซูมไปตำแหน่งที่ตรวจพบ</button>}
         <ol className="run-log" role="log" aria-label="ขั้นตอนจากตัวคำนวณ">
           {runLog.map((entry, index) => <li key={index}><span>{fmt(entry.elapsed / 1000, 2)} s</span>{entry.message}</li>)}
         </ol>
+      </FloatWin>}
+      {forms.includes('modal') && a?.modal && <FloatWin title="คาบและรูปโหมด (Modal)" onClose={() => { closeForm('modal'); setModalPlaying(false); }} x={72} y={132} width={475}>
+        <div className="seg" aria-label="การแสดงรูปโหมด" role="group">
+          <button onClick={open3d}>เปิด 3D</button>
+          <button aria-pressed={modalPlaying} onClick={() => { open3d(); setModalPlaying(!modalPlaying); }}>{modalPlaying ? 'หยุดภาพเคลื่อนไหว' : 'เล่นภาพเคลื่อนไหว'}</button>
+        </div>
+        <p className="dim">เส้นสีแดงแสดงรูปโหมดแบบขยาย ความเร็วภาพตั้งไว้สำหรับดูรูปทรง คาบจริงอยู่ในตาราง</p>
+        <table className="table"><thead><tr><th>โหมด</th><th>คาบ (s)</th><th>Hz</th><th>X (%)</th><th>Y (%)</th><th>Z (%)</th></tr></thead>
+          <tbody>{a.modal.modes.map((mode, index) => <tr key={index}>
+            <td><button className="chip" aria-pressed={modeIndex === index} onClick={() => { open3d(); setModeIndex(index); }}>{index + 1}</button></td>
+            <td className="num">{fmt(mode.period, 4)}</td><td className="num">{fmt(mode.frequency, 3)}</td>
+            {mode.massRatio.map((ratio, q) => <td key={q} className="num">{fmt(ratio * 100, 2)}</td>)}
+          </tr>)}</tbody>
+          <tfoot><tr><th colSpan={3}>มวลมีส่วนร่วมสะสม</th>{[0, 1, 2].map((q) => <td key={q} className="num">{fmt(a.modal!.modes.reduce((sum, mode) => sum + mode.massRatio[q], 0) * 100, 2)}</td>)}</tr></tfoot>
+        </table>
       </FloatWin>}
       {forms.includes('designCode') && <FloatWin title="ตั้งค่ามาตรฐานออกแบบ" onClose={() => closeForm('designCode')} width={410} x={130} y={120}
         footer={<button className="btn btn-primary" disabled={!a} onClick={startDesign}>รันออกแบบ</button>}>
