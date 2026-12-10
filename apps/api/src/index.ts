@@ -249,9 +249,12 @@ async function gunzip(bytes: Uint8Array): Promise<string> {
 type ProjectData = { params: unknown; ops?: unknown[]; model?: unknown };
 
 /** Project body: R2 when the MODELS bucket is bound, otherwise a gzip blob in D1. */
-function dataWrite(env: Env, id: string, data: ProjectData): Promise<D1PreparedStatement | null> {
+function dataWrite(env: Env, id: string, data: ProjectData, createOnly = false): Promise<D1PreparedStatement | null> {
   const text = JSON.stringify(data);
-  if (env.MODELS) return env.MODELS.put(`projects/${id}.json`, text, { httpMetadata: { contentType: 'application/json' } }).then(() => null);
+  if (env.MODELS) return env.MODELS.put(`projects/${id}.json`, text, {
+    httpMetadata: { contentType: 'application/json' },
+    onlyIf: createOnly ? new Headers({ 'if-none-match': '*' }) : undefined,
+  }).then(() => null);
   return gzip(text).then((z) => {
     if (z.byteLength > D1_MAX) throw new HttpError(413, 'โมเดลใหญ่เกินที่ฐานข้อมูล D1 เก็บได้ (ประมาณ 2 MB หลังบีบอัด) ให้เปิดใช้ R2 แล้วเพิ่ม binding MODELS');
     return env.DB.prepare('INSERT INTO project_data (id, body) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET body = excluded.body').bind(id, z);
@@ -462,15 +465,33 @@ async function route(req: Request, env: Env, url: URL): Promise<Response> {
   if (path === '/api/projects' && method === 'POST') {
     const u = await requireUser(req, env);
     if (u.role === 'reviewer') throw new HttpError(403, 'ผู้ตรวจสร้างโปรเจกต์ไม่ได้');
-    const p = checkProject(await readJson<ProjectBody>(req));
-    const id = randomId(12);
+    const body = await readJson<ProjectBody & { requestId?: string }>(req);
+    const p = checkProject(body);
+    const requestId = body.requestId;
+    if (requestId !== undefined && (typeof requestId !== 'string' || !/^[a-f0-9]{32}$/.test(requestId))) throw new HttpError(400, 'รหัสคำขอบันทึกไม่ถูกต้อง');
+    const id = requestId
+      ? [...new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(`project:${u.id}:${requestId}`)))].map((b) => b.toString(16).padStart(2, '0')).join('')
+      : randomId(12);
+    const findCreated = async () => {
+      if (!requestId) return null;
+      const row = await env.DB.prepare('SELECT id, name, mode, updated_at AS updatedAt FROM projects WHERE id = ? AND team_id = ? AND created_by = ?').bind(id, u.teamId, u.id).first();
+      return row ? json({ project: { ...row, ...await dataRead(env, id) } }) : null;
+    };
+    const known = await findCreated();
+    if (known) return known;
     const now = new Date().toISOString();
-    const put = await dataWrite(env, id, { params: p.params, ops: p.ops, model: p.model });
-    await env.DB.batch([
-      env.DB.prepare('INSERT INTO projects (id, team_id, name, mode, created_by, updated_at) VALUES (?, ?, ?, ?, ?, ?)').bind(id, u.teamId, p.name, p.mode, u.id, now),
-      ...(put ? [put] : []),
-    ]);
-    return json({ project: { id, name: p.name, mode: p.mode, updatedAt: now, params: p.params, ops: p.ops } }, 201);
+    const put = await dataWrite(env, id, { params: p.params, ops: p.ops, model: p.model }, !!requestId);
+    try {
+      await env.DB.batch([
+        env.DB.prepare('INSERT INTO projects (id, team_id, name, mode, created_by, updated_at) VALUES (?, ?, ?, ?, ?, ?)').bind(id, u.teamId, p.name, p.mode, u.id, now),
+        ...(put ? [put] : []),
+      ]);
+    } catch (error) {
+      const existing = await findCreated();
+      if (existing) return existing;
+      throw error;
+    }
+    return json({ project: { id, name: p.name, mode: p.mode, updatedAt: now, params: p.params, ops: p.ops, model: p.model } }, 201);
   }
 
   const m = path.match(/^\/api\/projects\/([a-f0-9]{8,64})$/);

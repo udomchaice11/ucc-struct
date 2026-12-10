@@ -71,7 +71,7 @@ export default function ResultsDock({ model, ready, pane, layer, display, axis, 
         {((layer === 'force' && display !== 'stress') || layer === 'movement') && <label className="results-dock__scale">
           ขยายภาพ <input type="range" aria-label="ขนาดไดอะแกรม" min={0.2} max={4} step={0.1} value={scale} onChange={(event) => onScale(Number(event.target.value))} />
         </label>}
-        {layer === 'design' && <span className="mute">สรุปจากชุดโหลดที่ใช้ตรวจออกแบบ · เลือกชิ้นส่วนในแผงด้านขวา</span>}
+        {layer === 'design' && <span className="mute">สรุปจากชุดโหลดที่ใช้ตรวจออกแบบ · คลิกสมาชิกเพื่อเปิดรายละเอียด</span>}
       </>}
       <label className="results-dock__labels">ป้ายข้อมูล
         <select className="tb-select" value={labelDensity} onChange={(event) => onLabelDensity(event.target.value as LabelDensity)}>

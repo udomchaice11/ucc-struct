@@ -9,16 +9,19 @@ import { DEVELOPER_NAME, Wordmark } from './components/Brand';
 import { useTheme } from './lib/theme';
 
 type Route = 'login' | 'home' | 'building' | 'account' | 'design' | 'design-precast';
-const readHash = (): Route => {
-  const h = location.hash.replace('#', '');
-  return (['home', 'building', 'login', 'account', 'design', 'design-precast'] as const).includes(h as Route) ? (h as Route) : 'home';
+const readHash = (): { route: Route; projectId?: string } => {
+  const value = location.hash.slice(1);
+  const project = /^building\/([a-z0-9]{8,64})$/.exec(value);
+  if (project) return { route: 'building', projectId: project[1] };
+  const route = (['home', 'building', 'login', 'account', 'design', 'design-precast'] as const)
+    .find((candidate) => candidate === value) ?? 'home';
+  return { route };
 };
 
 export default function App() {
   const [backend, setBackend] = useState<Backend | null>(null);
   const [user, setUser] = useState<User | null | undefined>(undefined);
-  const [route, setRoute] = useState<Route>(readHash());
-  const [projectId, setProjectId] = useState<string | undefined>();
+  const [{ route, projectId }, setLocation] = useState(readHash);
   const [theme, setTheme] = useTheme();
   const [acceptedFor, setAcceptedFor] = useState<string | null>(null);
 
@@ -27,14 +30,15 @@ export default function App() {
       setBackend(await detectBackend());
       setUser(await api.me());
     })();
-    const onHash = () => setRoute(readHash());
+    const onHash = () => setLocation(readHash());
     window.addEventListener('hashchange', onHash);
     return () => window.removeEventListener('hashchange', onHash);
   }, []);
 
-  const go = (r: Route) => {
-    if (location.hash !== `#${r}`) location.hash = r;
-    setRoute(r);
+  const go = (route: Route, projectId?: string) => {
+    const path = projectId && route === 'building' ? `building/${projectId}` : route;
+    if (location.hash !== `#${path}`) location.hash = path;
+    setLocation({ route, projectId });
   };
 
   if (!backend || user === undefined) {
@@ -76,7 +80,7 @@ export default function App() {
       backend={backend}
       theme={theme}
       setTheme={setTheme}
-      onOpen={(id) => { setProjectId(id); go('building'); }}
+      onOpen={(id) => go('building', id)}
       onAccount={() => go('account')}
       onLogout={async () => { await api.logout(); setUser(null); go('login'); }}
     />

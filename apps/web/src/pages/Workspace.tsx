@@ -1,7 +1,7 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode, type SetStateAction } from 'react';
 import {
   Anchor, Axis3d, Box, ChevronDown, ChevronUp, Eye, FileText, FlipVertical, FolderOpen, Footprints, Grid3x3, Hash, Layers3, LayoutGrid, Merge, Minimize2, Moon, MousePointer2,
-  PanelRight, Pencil, Play, Ruler, Save, Scissors, Sparkles, Square, SquareDashed, SquareStack, Sun, Trash2, Undo2, Unlink, Upload, Wand2,
+  PanelTop, Pencil, Play, Ruler, Save, Scissors, Sparkles, Square, SquareDashed, SquareStack, Sun, Trash2, Undo2, Unlink, Upload, Wand2, X,
 } from 'lucide-react';
 import {
   applyOps, memberExtreme, memberStations, CONCRETE_DESIGN_CODES, defaultBuilding, designAll, emptyBuilding, findBay, floorModel, generateBuilding, io, normalizeParams, panelEdgeLoads,
@@ -33,6 +33,7 @@ import RunCases from '../components/RunCases';
 import ViewSettings from '../components/ViewSettings';
 import { analysisSubset, memberReviewRows, memberStory } from '../lib/modelReview';
 import { checkModel, type ModelIssue } from '../lib/checkModel';
+import { projectSaveTarget, useProjectAutosave, type ProjectDraft } from '../lib/projectSave';
 import { gridNodeCount, MAX_NODES } from '../lib/modelSize';
 import Viewport, { defaultViewOpts, type Display, type LabelDensity, type Legend, REACTION_COMPONENTS, type ReactionView, type ViewOpts, type ViewPreset, type SnapOptions } from '../components/Viewport';
 import Wizard from '../components/Wizard';
@@ -58,7 +59,16 @@ function changePane<T>(list: [T, T], pane: Pane, value: T): [T, T] {
 }
 type ColorMode = 'type' | 'section' | 'group' | 'custom';
 type SlabDraw = { type: 'two-way' | 'one-way-x' | 'one-way-y' | 'post-tensioned'; t: number; sdl: number; ll: number };
-const COMPACT_WORKSPACE = '(max-width: 1200px)';
+type ViewLayout = '3d' | 'plan' | 'split';
+const VIEW_LAYOUT_KEY = 'ucc.workspace.layout';
+const emptyDraft: ProjectDraft = { params: emptyBuilding, ops: [], imported: null, designCode: 'eit' };
+function initialViewLayout(): ViewLayout {
+  try {
+    const saved = localStorage.getItem(VIEW_LAYOUT_KEY);
+    if (saved === '3d' || saved === 'plan' || saved === 'split') return saved;
+  } catch { /* display settings can stay in memory */ }
+  return window.matchMedia('(max-width: 850px)').matches ? 'plan' : 'split';
+}
 const PALETTE = ['#2f7fe0', '#e8613c', '#2f9e63', '#6d4ae0', '#e2a52b', '#2fa3a0', '#c2410c', '#64748b', '#d946ef', '#0ea5e9'];
 const DISPLAYS: { id: Display; label: string }[] = [
   { id: 'none', label: 'Undeformed' }, { id: 'deformed', label: 'Deformed' }, { id: 'stress', label: 'Stress' },
@@ -84,19 +94,32 @@ function Legend({ legend, units }: { legend: Legend; units: UnitSys }) {
 }
 
 export default function Workspace({ user, backend, projectId, onHome, theme, setTheme }: { user: User; backend: Backend; projectId?: string; onHome: () => void; theme: Theme; setTheme: (t: Theme) => void }) {
-  const [params, setParams] = useState<BuildingParams>(emptyBuilding);
-  const [ops, setOps] = useState<Op[]>([]);
-  const [imported, setImported] = useState<Model | null>(null);
-  const [pid, setPid] = useState<string | undefined>(projectId);
+  const [draft, setDraft] = useState(emptyDraft);
+  const { params, ops, imported, designCode } = draft;
+  const setField = <K extends keyof ProjectDraft>(key: K, value: SetStateAction<ProjectDraft[K]>) => {
+    setDraft((current) => ({ ...current, [key]: typeof value === 'function' ? (value as (value: ProjectDraft[K]) => ProjectDraft[K])(current[key]) : value }));
+  };
+  const setParams = (value: SetStateAction<BuildingParams>) => setField('params', value);
+  const setOps = (value: SetStateAction<Op[]>) => setField('ops', value);
+  const setDesignCode = (value: ConcreteDesignCode) => setField('designCode', value);
+  const [saveTarget, setSaveTarget] = useState(() => projectSaveTarget(emptyDraft, projectId));
+  const [loading, setLoading] = useState(!!projectId);
+  const [loadError, setLoadError] = useState('');
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const canSave = backend !== 'server' || user.role !== 'reviewer';
+  const storage = useProjectAutosave(saveTarget, draft, !loading && !loadError && canSave);
   const [forms, setForms] = useState<Form[]>([]);
-  const [side, setSide] = useState(false);
+  const [reviewOpen, setReviewOpen] = useState(false);
   const [designOn, setDesignOn] = useState(false);
-  const [designCode, setDesignCode] = useState<ConcreteDesignCode>('eit');
   const [confirmNew, setConfirmNew] = useState<boolean | 'grid'>(false);
   const [selNodes, setSelNodes] = useState<string[]>([]);
-  const [wins, setWins] = useState({ d3: true, plan: true });
-  const [compact, setCompact] = useState(() => window.matchMedia(COMPACT_WORKSPACE).matches);
-  const [active, setActive] = useState<Pane>(1);
+  const [layout, setLayout] = useState<ViewLayout>(initialViewLayout);
+  const [activeInSplit, setActive] = useState<Pane>(1);
+  const active = layout === 'split' ? activeInSplit : layout === 'plan' ? 1 : 0;
+  const showPlan = layout !== '3d';
+  const show3d = layout !== 'plan';
+  const openPlan = () => { setLayout((current) => current === '3d' ? 'plan' : current); setActive(1); };
+  const open3d = () => { setLayout((current) => current === 'plan' ? '3d' : current); setActive(0); };
   const [densities, setDensities] = useState<[LabelDensity, LabelDensity]>(['auto', 'auto']);
   const labelDensity = densities[active];
   const setLabelDensity = (value: LabelDensity) => setDensities((state) => changePane(state, active, value));
@@ -153,22 +176,29 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
   const fileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    const media = window.matchMedia(COMPACT_WORKSPACE);
-    const update = () => setCompact(media.matches);
-    media.addEventListener('change', update);
-    return () => media.removeEventListener('change', update);
-  }, []);
+    try { localStorage.setItem(VIEW_LAYOUT_KEY, layout); } catch { /* display settings can stay in memory */ }
+  }, [layout]);
 
   useEffect(() => {
     if (!projectId) return;
+    let current = true;
     api.getProject(projectId).then((p) => {
-      setParams(normalizeParams(p.params as BuildingParams & Record<string, unknown>));
-      setDesignCode(p.params.designCode === 'aci' ? 'aci' : 'eit');
-      setOps(p.ops ?? []);
-      setImported(p.model ?? null);
-      setPid(p.id);
-    }).catch((e) => setToast(e.message));
-  }, [projectId]);
+      if (!current) return;
+      const next: ProjectDraft = {
+        params: normalizeParams(p.params as BuildingParams & Record<string, unknown>),
+        designCode: p.params.designCode === 'aci' ? 'aci' : 'eit',
+        ops: p.ops ?? [], imported: p.model ?? null,
+      };
+      setSaveTarget(projectSaveTarget(next, p.id, p.updatedAt));
+      setDraft(next);
+      setLoading(false);
+    }).catch((error: Error) => {
+      if (!current) return;
+      setLoadError(error.message);
+      setLoading(false);
+    });
+    return () => { current = false; };
+  }, [projectId, loadAttempt]);
   useEffect(() => { if (backend === 'server') api.setupStatus().then((s) => setServerAi(s.ai)); }, [backend]);
   useEffect(() => {
     if (!toast) return;
@@ -301,7 +331,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
     if (!designReady) { openForm('runCases'); setToast('เลือกกรณีโหลดให้ครบทุกชุดรวม แล้วรันวิเคราะห์ก่อนออกแบบ'); return; }
     closeForm('reactions'); closeForm('lateral'); closeForm('memberLoads'); closeForm('designCode'); closeForm('runLog');
     setDisplacement(undefined);
-    setDesignOn(true); setDisplay('design'); setShowResults(true); setSide(true); setReviewTab('summary');
+    setDesignOn(true); setDisplay('design'); setShowResults(true); setReviewOpen(true); setReviewTab('summary');
   };
   const catalog = a ? runModel : model;
   const paneResult = ({ choice, display, displacement }: PaneDisplay) => {
@@ -400,29 +430,32 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
     return true;
   };
   const undo = () => { if (ops.length) { setOps(ops.slice(0, -1)); setToast('ย้อนกลับรายการล่าสุดแล้ว'); } };
-  const replaceModel = (next: BuildingParams) => {
+  const replaceModel = async (next: BuildingParams, model: Model | null = null) => {
+    if (!await storage.save()) { setToast('บันทึกโมเดลปัจจุบันไม่สำเร็จ · ลองบันทึกก่อนเปลี่ยนโมเดล'); return false; }
     resetAnalysis();
     setChecked(null); setRunLog([]);
-    setParams(next); setPid(undefined); setImported(null); setImportInfo(null); setOps([]);
-    setDesignCode(next.designCode ?? 'eit');
+    setSaveTarget(projectSaveTarget(emptyDraft));
+    setDraft(next === emptyBuilding && !model ? emptyDraft : { params: next, imported: model, ops: [], designCode: next.designCode ?? 'eit' });
+    setImportInfo(null);
+    history.replaceState(history.state, '', '#building');
     setSelected([]); setSelNodes([]); setMode('select'); setDrawStart(null);
-    setForms([]); setSide(false); setDialog(null); setWizard(false); setConfirmNew(false);
-    setRunDim('3D'); setRunCases(null); setPaneDisplays([freshPane(), freshPane()]); setIsolated([false, false]); setRunLevel(null); setPlanZ(null); setActive(1); setWins({ d3: true, plan: true });
+    setForms([]); setReviewOpen(false); setDialog(null); setWizard(false); setConfirmNew(false);
+    setRunDim('3D'); setRunCases(null); setPaneDisplays([freshPane(), freshPane()]); setIsolated([false, false]); setRunLevel(null); setPlanZ(null);
     setSlabDraw({ type: 'two-way', t: next.slab.t, sdl: next.sdl, ll: next.ll });
     setDrawSize({ beam: [next.beam.b, next.beam.h], column: [next.column.b, next.column.h] });
+    return true;
   };
   const newBlank = () => {
-    if (ops.length || imported || pid || params !== emptyBuilding || designCode !== 'eit') setConfirmNew(true);
+    if (ops.length || imported || storage.id || params !== emptyBuilding || designCode !== 'eit') setConfirmNew(true);
     else replaceModel(emptyBuilding);
   };
   const save = async () => {
-    try {
-      const p = await api.saveProject({ id: pid, name: imported?.name ?? params.name, mode: 'building', params: { ...params, designCode }, ops, model: imported ?? undefined });
-      setPid(p.id);
-      setToast(backend === 'server' ? 'บันทึกขึ้น Cloudflare แล้ว' : 'บันทึกในเบราว์เซอร์นี้แล้ว (โหมดสาธิต)');
-    } catch (e) {
-      setToast(`บันทึกไม่สำเร็จ: ${(e as Error).message}`);
-    }
+    if (!canSave) return;
+    if (await storage.save(true)) setToast(backend === 'server' ? 'บันทึกขึ้น Cloudflare แล้ว' : 'บันทึกในเบราว์เซอร์นี้แล้ว (โหมดสาธิต)');
+  };
+  const goHome = async () => {
+    if (await storage.save()) onHome();
+    else setToast('ลองบันทึกอีกครั้งก่อนกลับหน้าแรก');
   };
   const appliedCaseId = full.cases.some((item) => item.id === appliedCase) ? appliedCase : full.cases[0]?.id ?? '';
   const pickAppliedSlab = forms.includes('memberLoads') && appliedMode === 'slab' && mode === 'select';
@@ -435,22 +468,22 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
     setPaneDisplays((state) => changePane(state, pane, { ...state[pane], display: 'none', displacement: undefined }));
     setOverlayPane(pane);
     closeForm('reactions'); closeForm('lateral');
-    if (kind === 'slab') { setWins((state) => ({ ...state, plan: true })); setActive(1); }
+    if (kind === 'slab') openPlan();
     closeForm('modelCheck'); closeForm('runLog');
     openForm('memberLoads');
   };
   const onPick = (id: string | null, additive: boolean) => {
-    if (id) setReviewTab('member');
+    if (id && !additive) setReviewTab('member');
     if (id && forms.includes('memberLoads') && appliedMode === 'frame' && loadTarget !== '__selection' && full.members.some((item) => item.id === id && item.kind !== 'column')) setLoadTarget(id);
-    if (!id) { if (!additive) { setSelected([]); setSelNodes([]); } return; }
+    if (!id) { if (!additive) { setSelected([]); setSelNodes([]); setReviewOpen(false); } return; }
     if (!additive) setSelNodes([]);
     setSelected((s) => (additive ? (s.includes(id) ? s.filter((x) => x !== id) : [...s, id]) : [id]));
-    setSide(true);
+    if (!additive && !forms.includes('memberLoads')) setReviewOpen(true);
   };
   const onPickNode = (id: string, additive: boolean) => {
     if (!additive) setSelected([]);
     setSelNodes((s) => (additive ? (s.includes(id) ? s.filter((x) => x !== id) : [...s, id]) : [id]));
-    setSide(true);
+    if (!additive) { setReviewTab('member'); setReviewOpen(true); }
   };
   const drawBeam = (start: [number, number, number], end: [number, number, number]) => {
     if (Math.abs(start[2] - end[2]) > 1e-6) { setToast('จุดเริ่มและปลายคานต้องอยู่ระดับเดียวกัน'); return false; }
@@ -488,9 +521,8 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
     setMode(m); setDrawStart(null);
     if (m !== 'select') setBoxSelect(false);
     if (m !== 'select') {
-      setSelected([]); setSelNodes([]); setActive(1);
+      setSelected([]); setSelNodes([]); setReviewOpen(false); openPlan();
       closeForm('memberLoads'); closeForm('runLog'); closeForm('modelCheck');
-      if (!wins.plan) setWins((w) => ({ ...w, plan: true }));
     }
   };
   /** Joints the support dialog acts on: selected joints, else the base of selected columns, else every current support. */
@@ -539,12 +571,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
     try {
       const text = await file.text();
       const r = io.importModel(file.name, text);
-      setImported(r.model);
-      setOps([]);
-      setSelected([]);
-      setRunDim('3D');
-      setRunCases(null);
-      setPlanZ(null);
+      if (!await replaceModel(emptyBuilding, r.model)) return;
       setImportInfo({ name: file.name, summary: r.summary, warnings: r.warnings });
       setNonce(([x, y]) => [x + 1, y + 1]);
     } catch (e) {
@@ -581,7 +608,8 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
   };
 
   /** Hands design-group envelopes and the selected members' demands to the member design module. */
-  const sendToDesign = () => {
+  const sendToDesign = async () => {
+    if (!await storage.save()) { setToast('ลองบันทึกก่อนเปิดโมดูลออกแบบ'); return; }
     const mat = full.materials[0];
     const fc = mat?.fc ?? 24, fy = mat?.fy ?? 390, fys = mat?.fys ?? 235;
     const list: unknown[] = [];
@@ -610,22 +638,11 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
   const firstSec = selMembers[0] ? full.sections.find((s) => s.id === selMembers[0].section)?.shape : undefined;
   const xy = runDim === 'XY';
   const none = !selected.length;
-  const showPlan = compact ? active === 1 : wins.plan;
-  const show3d = compact ? !showPlan : wins.d3 || !showPlan;
   const levels = stories.slice(1);
   const viewLevels = stories;
-  const toggle3d = () => {
-    if (compact) { setActive(0); return; }
-    if (!wins.plan) return;
-    setActive(wins.d3 ? 1 : 0);
-    setWins({ ...wins, d3: !wins.d3 });
-  };
-  const togglePlan = () => {
-    if (compact) { setActive(1); return; }
-    if (!wins.d3) return;
-    setActive(wins.plan ? 0 : 1);
-    setWins({ ...wins, plan: !wins.plan });
-  };
+  const chooseLayout = (next: ViewLayout) => { setActive(active); setLayout(next); };
+  const toggle3d = () => chooseLayout(show3d ? 'plan' : 'split');
+  const togglePlan = () => chooseLayout(showPlan ? '3d' : 'split');
   const stepStory = (d: 1 | -1) => { const k = viewLevels.findIndex((s) => Math.abs(s.z - pz) < 1e-6); const n = viewLevels[Math.max(0, Math.min(viewLevels.length - 1, k + d))]; if (n) setPlanZ(n.z); };
   const toggleOpt = (k: keyof ViewOpts, pane: Pane = active) => setPaneOpts((state) => {
     const opts = state[pane];
@@ -640,8 +657,8 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
     const member = full.members.find((item) => item.id === id);
     if (!member) return;
     const story = memberStory(full, member);
-    if (story) { setPlanZ(story.z); setWins((wins) => ({ ...wins, plan: true })); setActive(1); }
-    setSelected([id]); setSelNodes([]); setSide(true); setReviewTab('member');
+    if (story) { setPlanZ(story.z); openPlan(); }
+    setSelected([id]); setSelNodes([]); setReviewOpen(true); setReviewTab('member');
   };
   const focusIssue = (issue: ModelIssue) => {
     if (issue.member) focusMember(issue.member);
@@ -649,9 +666,9 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
       const node = full.nodes.find((item) => item.id === issue.node);
       if (node) {
         const story = stories.find((item) => Math.abs(item.z - node.z) < 1e-6);
-        if (story) { setPlanZ(story.z); setWins((wins) => ({ ...wins, plan: true })); setActive(1); }
-        else { setWins((wins) => ({ ...wins, d3: true })); setActive(0); }
-        setSelected([]); setSelNodes([node.id]); setSide(true);
+        if (story) { setPlanZ(story.z); openPlan(); }
+        else { open3d(); }
+        setSelected([]); setSelNodes([node.id]); setReviewTab('member'); setReviewOpen(true);
       }
     }
     if (issue.slab) {
@@ -689,8 +706,8 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
       { label: 'โมเดลว่างใหม่', run: newBlank, hint: 'Ctrl N' },
       { label: 'เริ่มจากกริดและชั้น…', run: () => { if (full.members.length || ops.length || imported) setConfirmNew('grid'); else openForm('grid'); } },
       { label: 'วิซาร์ดและอาคารตัวอย่าง…', icon: <Wand2 size={14} />, run: () => setWizard(true) },
-      { label: 'เปิดโปรเจกต์… (หน้าแรก)', icon: <FolderOpen size={14} />, run: onHome },
-      { label: 'บันทึก', icon: <Save size={14} />, run: save, hint: 'Ctrl S' },
+      { label: 'เปิดโปรเจกต์… (หน้าแรก)', icon: <FolderOpen size={14} />, run: goHome },
+      { label: 'บันทึก', icon: <Save size={14} />, run: save, hint: 'Ctrl S', disabled: !canSave },
       { sep: true },
       { label: 'Import', icon: <Upload size={14} />, items: [
         { label: 'SAP2000 .s2k / .$2k', run: () => fileRef.current?.click() },
@@ -723,7 +740,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
       ] },
       { sep: true },
       { label: 'รายการคำนวณ (พิมพ์ / PDF)', icon: <FileText size={14} />, run: () => setReport(true), disabled: !ds },
-      { label: 'กลับหน้าแรก', run: onHome },
+      { label: 'กลับหน้าแรก', run: goHome },
     ] },
     { label: 'Edit', items: [
       { label: 'ย้อนกลับ', icon: <Undo2 size={14} />, run: undo, disabled: !ops.length, hint: 'Ctrl Z' },
@@ -733,7 +750,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
       { label: 'รวมคาน (Join Frames)', icon: <Merge size={14} />, run: () => addOp({ op: 'merge', a: selected[0], b: selected[1] }), disabled: selected.length !== 2 },
       { label: 'ทำซ้ำคาน–เสาและพื้นไปอีกชั้น…', run: () => openForm('replicate'), disabled: levels.length < 2 },
       { label: 'Mesh คาน…', icon: <Hash size={14} />, run: () => setDialog('mesh'), disabled: none },
-      { label: 'แสดงตารางแบ่งพื้นในแปลน (~1 m) · สำหรับดูเท่านั้น', checked: paneGrid[1], run: () => { setSlabGrid(!paneGrid[1], 1); setWins((win) => ({ ...win, plan: true })); } },
+      { label: 'แสดงตารางแบ่งพื้นในแปลน (~1 m) · สำหรับดูเท่านั้น', checked: paneGrid[1], run: () => { setSlabGrid(!paneGrid[1], 1); openPlan(); } },
     ] },
     { label: 'View', items: [
       { label: 'ซูมชิ้นส่วนที่เลือก', run: () => focusSelection(active), disabled: none && !selNodes.length },
@@ -754,7 +771,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
       { label: 'แนวถ่ายน้ำหนักพื้น (Load Path)', checked: vopts.slabLoadPaths, run: () => toggleOpt('slabLoadPaths') },
       { label: 'แผ่นพื้น', checked: vopts.slabs, run: () => toggleOpt('slabs') },
       { label: 'สีชิ้นส่วน', items: (['type', 'section', 'group', 'custom'] as ColorMode[]).map((c) => ({ label: { type: 'ตามชนิด + สีที่ตั้ง', section: 'ตามหน้าตัด', group: 'ตามกลุ่มออกแบบ / กลุ่ม', custom: 'เฉพาะสีที่ตั้งเอง' }[c], checked: colorMode === c, run: () => setColorMode(c) })) },
-      { label: 'แผงข้อมูลด้านขวา (Inspector)', checked: side, run: () => setSide(!side) },
+      { label: 'ข้อมูลสมาชิก (Inspector)', checked: reviewOpen && reviewTab === 'member', run: () => { setReviewTab('member'); setReviewOpen(!reviewOpen || reviewTab !== 'member'); } },
       { label: theme === 'light' ? 'โหมดมืด' : 'โหมดสว่าง', run: () => setTheme(theme === 'light' ? 'dark' : 'light') },
     ] },
     { label: 'Define', items: [
@@ -782,10 +799,10 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
     ] },
     { label: 'Select', items: [
       { label: 'ตารางโมเดลและตัวกรอง…', run: () => openForm('tables') },
-      { label: 'ลากกรอบเลือกในแปลน', checked: boxSelect, run: () => { setDraw('select'); setBoxSelect(!boxSelect); setActive(1); setWins((win) => ({ ...win, plan: true })); } },
+      { label: 'ลากกรอบเลือกในแปลน', checked: boxSelect, run: () => { setDraw('select'); setBoxSelect(!boxSelect); openPlan(); } },
       { label: 'ทั้งหมด', run: () => setSelected(full.members.map((m) => m.id)), hint: 'Ctrl A' },
       { label: 'ล้างการเลือก', run: () => { setSelected([]); setSelNodes([]); }, hint: 'Esc' },
-      { label: 'จุดรองรับทั้งหมด (Joints)', run: () => { setSelected([]); setSelNodes(full.supports.map((sp) => sp.node)); setSide(true); } },
+      { label: 'จุดรองรับทั้งหมด (Joints)', run: () => { setSelected([]); setSelNodes(full.supports.map((sp) => sp.node)); setReviewTab('member'); setReviewOpen(true); } },
       { label: 'กลับการเลือก', run: () => setSelected(full.members.filter((m) => !selected.includes(m.id)).map((m) => m.id)) },
       { sep: true },
       { label: 'เสาทั้งหมด', run: () => setSelected(byKind('column')) },
@@ -872,7 +889,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
       { label: 'รายการคำนวณ', icon: <FileText size={14} />, run: () => setReport(true), disabled: !ds },
       { sep: true },
       { label: 'UCC Design · ส่งกลุ่มออกแบบ ชิ้นที่เลือก และฐานรากของจุดรองรับที่เลือก', run: () => sendToDesign() },
-      { label: 'ผนังรับน้ำหนักสำเร็จรูป (Precast wall)', run: () => { location.hash = 'design-precast'; } },
+      { label: 'ผนังรับน้ำหนักสำเร็จรูป (Precast wall)', run: async () => { if (await storage.save()) location.hash = 'design-precast'; } },
     ] },
     { label: 'Options', items: [
       { label: 'หน่วยแสดงผล', items: (Object.keys(UNIT_SYS) as UnitSys[]).map((u) => ({ label: UNIT_SYS[u].label, checked: units === u, run: () => setUnits(u) })) },
@@ -892,6 +909,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
 
   const keyRef = useRef<(e: KeyboardEvent) => void>(() => undefined);
   keyRef.current = (e: KeyboardEvent) => {
+    if (loading || loadError) return;
     const typing = e.target instanceof HTMLElement && /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName);
     if (typing) return;
     const mod = e.metaKey || e.ctrlKey;
@@ -899,6 +917,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
     if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); save(); return; }
     if (mod && e.key.toLowerCase() === 'a') { e.preventDefault(); setSelected(full.members.map((m) => m.id)); return; }
     if (mod && e.key.toLowerCase() === 'n') { e.preventDefault(); newBlank(); return; }
+    if (e.key === 'Escape' && reviewOpen && !dialog && !wizard && !report) { setReviewOpen(false); return; }
     if (e.key === 'Escape') { setSelected([]); setSelNodes([]); setDraw('select'); setBoxSelect(false); }
     if (e.key === 'PageUp') { e.preventDefault(); stepStory(1); }
     if (e.key === 'PageDown') { e.preventDefault(); stepStory(-1); }
@@ -930,7 +949,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
       onLegend={(value) => setLegends((state) => changePane(state, win, value))} opts={options} theme={theme} ratios={ratios} designStatuses={designStatuses} colors={colors}
       clipZ={win === 1 ? pz : null} mode={win === 1 && (mode !== 'select' || pickAppliedSlab) ? 'draw' : 'select'} onPoint={onPoint} drawStart={win === 1 ? drawStart : undefined}
       snap={win === 1 && (mode === 'beam' || mode === 'column') ? snap : undefined} beamPreview={win === 1 && mode === 'beam'}
-      onBoxSelect={win === 1 && boxSelect && !pickAppliedSlab ? (ids, add) => { setSelNodes([]); setSelected((prev) => add ? [...new Set([...prev, ...ids])] : ids); if (ids.length) setSide(true); } : undefined}
+      onBoxSelect={win === 1 && boxSelect && !pickAppliedSlab ? (ids, add) => { setSelNodes([]); setSelected((prev) => add ? [...new Set([...prev, ...ids])] : ids); } : undefined}
       onBeamDrag={win === 1 && mode === 'beam' ? (start, end) => { if (drawBeam(start, end)) setDrawStart(null); } : undefined}
       onHover={setHover} onActivate={() => setActive(win)} selectedNodes={selNodes} onSelectNode={onPickNode} />;
   };
@@ -949,10 +968,18 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
     : boxSelect ? 'ลากกรอบบนแปลนเพื่อเลือกสมาชิกทั้งชิ้น · Shift เพื่อเพิ่ม · Esc เพื่อออก'
     : selected.length ? `เลือก ${selected.length} ชิ้นส่วน` : selNodes.length ? `เลือก ${selNodes.length} จุดต่อ` : 'คลิกชิ้นส่วนหรือจุดต่อเพื่อดูข้อมูล · Shift/Ctrl เลือกเพิ่ม · PageUp/PageDown เปลี่ยนชั้น';
 
+  if (loading || loadError) return <main className="project-loading">
+    {loading ? <span role="status">กำลังเปิดโปรเจกต์…</span> : <>
+      <p role="alert">เปิดโปรเจกต์ไม่สำเร็จ · {loadError}</p>
+      <button className="btn" onClick={onHome}>กลับหน้าแรก</button>
+      <button className="btn btn-primary" onClick={() => { setLoadError(''); setLoading(true); setLoadAttempt((n) => n + 1); }}>ลองเปิดใหม่</button>
+    </>}
+  </main>;
+
   return (
-    <div className={`app-shell${showResults ? ' with-results' : ''}${compact ? ' app-shell--compact' : ''}`}>
+    <div className={`app-shell${showResults ? ' with-results' : ''}`}>
       <div className="titlebar">
-        <button className="icon-btn" style={{ width: 30, height: 28 }} onClick={onHome} aria-label="กลับหน้าแรก" title="กลับหน้าแรก"><Logo size={22} /></button>
+        <button className="icon-btn" style={{ width: 30, height: 28 }} onClick={goHome} aria-label="กลับหน้าแรก" title="กลับหน้าแรก"><Logo size={22} /></button>
         <strong style={{ fontFamily: 'var(--display)' }}>UCC STRUCT</strong>
         <span className="titlebar-project mute" title={imported ? imported.name : params.name}>{imported ? imported.name : params.name}{imported && <span className="chip" style={{ marginLeft: 8, height: 22 }}>นำเข้า</span>}</span>
         {a ? <span className="chip ok" style={{ height: 24 }}><span className="dot" />{xy ? `วิเคราะห์ XY · ${stories.find((story) => story.z === analysisLevel)?.name ?? analysisLevel}` : 'วิเคราะห์ 3D'}<span className="titlebar-stats">· <span className="num">{a.stats.equations}</span> สมการ · <span className="num">{fmt(a.stats.ms + (ds?.ms ?? 0), 0)} ms</span></span></span>
@@ -966,7 +993,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
         <Tb icon={<Grid3x3 size={16} />} label="กริดและชั้น" title="กำหนดกริดและชั้น" disabled={!!imported} onClick={() => openForm('grid')} />
         <Tb icon={<Wand2 size={16} />} title="วิซาร์ดและอาคารตัวอย่าง" onClick={() => setWizard(true)} />
         <Tb icon={<Upload size={16} />} title="Import ไฟล์" onClick={() => fileRef.current?.click()} />
-        <Tb icon={<Save size={16} />} title="บันทึก" onClick={save} />
+        <Tb icon={<Save size={16} />} title="บันทึก" onClick={save} disabled={!canSave} />
         <Tb icon={<Undo2 size={16} />} title="ย้อนกลับ" onClick={undo} disabled={!ops.length} />
         <span className="tb-sep" />
         <select className="tb-select" aria-label="ประเภทโมเดลวิเคราะห์" value={runDim} onChange={(e) => {
@@ -989,8 +1016,6 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
         <Tb icon={<FileText size={16} />} title="รายการคำนวณ" onClick={() => setReport(true)} disabled={!ds} />
         <span className="tb-sep" />
         {(['3d', 'top', 'front', 'side'] as ViewPreset[]).map((v) => <Tb key={v} icon={null} label={{ '3d': '3-d', top: 'xy', front: 'xz', side: 'yz' }[v]} title={`มุมมอง ${v} ในหน้าต่างที่เลือก`} disabled={active === 1} pressed={views[active] === v} onClick={() => goView(v)} />)}
-        {!compact && <><Tb icon={<Box size={16} />} label="3-D" title="เปิด/ปิดหน้าต่าง 3-D" pressed={show3d} onClick={toggle3d} />
-          <Tb icon={<LayoutGrid size={16} />} label="Plan" title="เปิด/ปิดหน้าต่างแปลน" pressed={showPlan} onClick={togglePlan} /></>}
         <Tb icon={<Layers3 size={16} />} title="แปลนทุกชั้น" onClick={() => openForm('plans')} />
         <span className="tb-sep" />
         <Tb icon={<Box size={16} />} title="Extrude" pressed={vopts.extrude} onClick={() => toggleOpt('extrude')} />
@@ -1003,7 +1028,6 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
         <span className="tb-sep" />
         <Tb icon={<Sparkles size={16} />} label="AI" title="ผู้ช่วย AI (Gemini)" onClick={() => openForm('ai')} />
         <Tb icon={<FileText size={16} />} label="ตาราง" title="ตารางโมเดลและผลวิเคราะห์" onClick={() => openForm('tables')} />
-        <Tb icon={<PanelRight size={16} />} title="แผงข้อมูลด้านขวา" pressed={side} onClick={() => setSide(!side)} />
       </div>
 
       {showResults && <ResultsDock model={catalog} ready={!!a} layer={layer} display={display} axis={displacement} source={resultSource} pane={active === 1 ? 'แปลน 2D' : '3-D / รูปด้าน'}
@@ -1020,7 +1044,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
       <div className="work">
         <div className="lefttools" role="toolbar" aria-label="เครื่องมือวาดและแก้ไข" aria-orientation="vertical">
           <Tb icon={<MousePointer2 size={17} />} title="เลือก (Esc)" pressed={mode === 'select'} onClick={() => setDraw('select')} />
-          <Tb icon={<SquareDashed size={17} />} title="ลากกรอบเลือกในแปลน" pressed={boxSelect} onClick={() => { setDraw('select'); setBoxSelect(!boxSelect); setActive(1); setWins((win) => ({ ...win, plan: true })); }} />
+          <Tb icon={<SquareDashed size={17} />} title="ลากกรอบเลือกในแปลน" pressed={boxSelect} onClick={() => { setDraw('select'); setBoxSelect(!boxSelect); openPlan(); }} />
           <Tb icon={<Pencil size={17} />} title="วาดคาน" pressed={mode === 'beam'} onClick={() => setDraw('beam')} />
           <Tb icon={<Square size={17} />} title="วาดเสา" pressed={mode === 'column'} onClick={() => setDraw('column')} />
           <Tb icon={<SquareStack size={17} />} title="วาดพื้น (คลิกในช่องคาน)" pressed={mode === 'slab'} onClick={() => setDraw('slab')} />
@@ -1037,14 +1061,21 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
           <Tb icon={<Trash2 size={17} />} title="ลบ (Del)" disabled={none} onClick={() => addOp({ op: 'delete', members: selected })} />
         </div>
 
-        <div className={`windows${show3d && showPlan ? ' windows--split' : ''}${compact ? ' windows--compact' : ''}`}>
-          {compact && <div className="seg view-switch" role="group" aria-label="มุมมองโมเดล">
-            <button type="button" aria-pressed={show3d} onClick={toggle3d}>3-D</button>
-            <button type="button" aria-pressed={showPlan} onClick={togglePlan}>แปลน 2D</button>
-          </div>}
+        <div className={`windows${layout === 'split' ? ' windows--split' : ''}`}>
+          <div className="workspace-views">
+            <div className="seg view-switch" role="group" aria-label="มุมมองโมเดล">
+              <button type="button" aria-pressed={layout === 'plan'} onClick={() => chooseLayout('plan')}>แปลน 2D</button>
+              <button type="button" aria-pressed={layout === '3d'} onClick={() => chooseLayout('3d')}>3D</button>
+              <button type="button" aria-pressed={layout === 'split'} onClick={() => chooseLayout('split')}>2D + 3D</button>
+            </div>
+            <Tb icon={<PanelTop size={16} />} label="ข้อมูลสมาชิก" title="เปิดข้อมูลสมาชิก" pressed={reviewOpen && reviewTab === 'member'} onClick={() => { setReviewOpen(!reviewOpen || reviewTab !== 'member'); setReviewTab('member'); }} />
+            {ds && <Tb icon={<Ruler size={15} />} label="ผลออกแบบ" title="เปิดสรุปผลออกแบบ" pressed={reviewOpen && reviewTab === 'summary'} onClick={() => { setReviewOpen(!reviewOpen || reviewTab !== 'summary'); setReviewTab('summary'); }} />}
+          </div>
           {show3d && (
             <div key="win-3d" className={`vwin ${active === 0 ? 'active' : ''}`} onPointerDown={() => setActive(0)}>
-              <div className="vwin-title"><span>{{ '3d': '3-D View', top: 'X-Y Plan', front: 'X-Z Elevation', side: 'Y-Z Elevation' }[views[0]]}</span>{caption(0)}{paneSettings(0)}</div>
+              <div className="vwin-title"><span>{{ '3d': '3-D View', top: 'X-Y Plan', front: 'X-Z Elevation', side: 'Y-Z Elevation' }[views[0]]}</span>{caption(0)}{paneSettings(0)}
+                <button className="icon-btn view-close" type="button" aria-label="ปิดมุมมอง 3D" onClick={() => chooseLayout('plan')}><X size={14} /></button>
+              </div>
               <div className="vwin-body">{vp(0)}{!gridReady && !showPlan && <div className="blank-plan"><button className="btn btn-primary" onClick={() => openForm('grid')}>สร้างกริดและชั้น</button></div>}</div>
               {legends[0] && <Legend legend={legends[0]} units={units} />}
             </div>
@@ -1060,6 +1091,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
                 <button className="icon-btn" style={{ width: 22, height: 22 }} onClick={() => stepStory(1)} aria-label="ชั้นบน (PageUp)" title="ชั้นบน (PageUp)"><ChevronUp size={14} /></button>
                 <button className="tb" style={{ height: 22 }} aria-pressed={!!paneOpts[1].slabLoadPaths} disabled={!paneOpts[1].slabs} onClick={() => toggleOpt('slabLoadPaths', 1)}>Load Path</button>
                 {caption(1)}{paneSettings(1)}
+                <button className="icon-btn view-close" type="button" aria-label="ปิดแปลน 2D" onClick={() => chooseLayout('3d')}><X size={14} /></button>
               </div>
               <div className="vwin-body">{vp(1)}{!gridReady && <div className="blank-plan"><button className="btn btn-primary" onClick={() => openForm('grid')}>สร้างกริดและชั้น</button></div>}</div>
               {legends[1] && <Legend legend={legends[1]} units={units} />}
@@ -1067,25 +1099,26 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
           )}
         </div>
 
-        {side && (
-          <aside className={`sidepanel ${layer === 'design' ? 'design-review' : ''}`} aria-label="ข้อมูลชิ้นส่วน">
-            <div className="design-review__header">
-              {layer === 'design' && ds && <div className="seg" role="group" aria-label="การตรวจผลออกแบบ">
-                <button aria-pressed={reviewTab === 'summary'} onClick={() => setReviewTab('summary')}>สรุปผล</button>
-                <button aria-pressed={reviewTab === 'member'} onClick={() => setReviewTab('member')}>รายละเอียดชิ้นส่วน</button>
-              </div>}
-              <button className="icon-btn" onClick={() => setSide(false)} aria-label="ปิดแผงข้อมูล" title="ปิดแผงข้อมูล"><PanelRight size={15} /></button>
-            </div>
-            {layer === 'design' && ds && <div className="design-review__body" hidden={reviewTab !== 'summary'}>
-              <DesignPanel ds={ds} names={full.members} onPick={(ids) => { setSelected(ids); setSelNodes([]); setReviewTab('member'); }} onReport={() => setReport(true)} />
-            </div>}
-            {(layer !== 'design' || !ds || reviewTab === 'member') && <Inspector model={full} analysisModel={model} onRename={renameMember} onLoads={(id) => showMemberLoads('frame', id)} result={result} design={ds} selected={selected} onSelect={setSelected} units={units} selectedNodes={selNodes} onSelectNodes={setSelNodes} onDesign={a ? startDesign : undefined} />}
-          </aside>
-        )}
       </div>
+
+      {reviewOpen && <FloatWin centered width={460} title={ds && reviewTab === 'summary' ? 'สรุปผลออกแบบ' : 'ข้อมูลสมาชิก'} onClose={() => setReviewOpen(false)}>
+        {ds && <div className="seg" role="group" aria-label="การตรวจผลออกแบบ">
+          <button aria-pressed={reviewTab === 'summary'} onClick={() => setReviewTab('summary')}>สรุปผล</button>
+          <button aria-pressed={reviewTab === 'member'} onClick={() => setReviewTab('member')}>รายละเอียดสมาชิก</button>
+        </div>}
+        {ds && reviewTab === 'summary' ? <div className="design-review__body">
+          <DesignPanel ds={ds} names={full.members} onPick={(ids) => { setSelected(ids); setSelNodes([]); setReviewTab('member'); }} onReport={() => setReport(true)} />
+        </div> : <Inspector model={full} analysisModel={model} onRename={renameMember} onLoads={(id) => showMemberLoads('frame', id)} result={result} design={ds}
+          selected={selected} onSelect={setSelected} units={units} selectedNodes={selNodes} onSelectNodes={setSelNodes} onDesign={a ? startDesign : undefined} />}
+      </FloatWin>}
 
       <div className="statusbar" role="status">
         <span className="statusbar-message" title={status}>{status}</span>
+        {storage.status === 'error' ? <button className="tb save-indicator err" title={storage.error} onClick={save}>บันทึกไม่สำเร็จ · ลองอีกครั้ง</button>
+          : <span className={`save-indicator ${storage.status === 'saved' ? 'ok' : 'mute'}`} role="status">
+            {{ idle: 'บันทึกอัตโนมัติเมื่อเริ่มแก้ไข', pending: 'รอบันทึก…', saving: 'กำลังบันทึก…', saved: 'บันทึกแล้ว', disabled: 'สิทธิ์ดูโปรเจกต์' }[storage.status]}
+            {storage.status === 'saved' && storage.updatedAt && <time dateTime={storage.updatedAt}> · {new Date(storage.updatedAt).toLocaleTimeString('th-TH')}</time>}
+          </span>}
         {roofWarning && <button className="tb warn" onClick={() => openForm('roof')}>ตรวจขอบเขตโหลดหลังคา</button>}
         {result && display === 'beam-deflection' && <span>แอ่นตัวแนวดิ่งเทียบเส้นเชื่อมปลายคาน · mm</span>}
         {result && displacement && display === 'none' && <span>U{displacement} · ระยะในภาพขยาย · ตัวเลข mm</span>}
@@ -1128,7 +1161,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
         <ModelTables model={full} analysisModel={model} result={result} source={resultSource} units={units} selected={selected}
           onPick={focusMember} onSelect={(ids) => { setSelNodes([]); setSelected(ids); }} onRename={(id, name) => addOp({ op: 'memberName', member: id, name })}
           onSection={() => setDialog('section')} onLoads={() => showMemberLoads('frame', '__selection')} onClose={() => closeForm('tables')}
-          onStory={(z) => { setPlanZ(z); setWins((wins) => ({ ...wins, plan: true })); setActive(1); }}
+          onStory={(z) => { setPlanZ(z); openPlan(); }}
           onExport={(tab, ids, key) => {
             const set = new Set(ids);
             const U = UNIT_SYS[units];
@@ -1161,7 +1194,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
       </FloatWin>}
       {forms.includes('grid') && <GridStoryForm model={full} manual={manual} onApply={(p) => {
         setParams((x) => ({ ...x, ...p })); setSelected([]); setSelNodes([]); setDrawStart(null); setPlanZ(null); setRunLevel(null);
-        setWins((state) => ({ ...state, plan: true })); setActive(1); setToast('ปรับกริดและชั้นแล้ว');
+        openPlan(); setToast('ปรับกริดและชั้นแล้ว');
       }} onClose={() => closeForm('grid')} />}
       {forms.includes('sections') && <SectionsForm model={full} onSelect={setSelected} onResize={(ids, b, h) => addOp({ op: 'section', members: ids, b, h })} onClose={() => closeForm('sections')} />}
       {forms.includes('model') && <FloatWin title="โมเดล · ประวัติการแก้ไข" onClose={() => closeForm('model')} x={70} y={120} width={400}>
@@ -1263,7 +1296,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
       {forms.includes('groups') && <FloatWin title="กลุ่มชิ้นส่วน" onClose={() => closeForm('groups')} x={160} y={120} width={380}><GroupsPanel model={full} selected={selected} onSelect={setSelected} onSaveGroup={() => setDialog('group')} /></FloatWin>}
       {forms.includes('analysis') && a && result && <FloatWin title="ผลวิเคราะห์" onClose={() => closeForm('analysis')} x={180} y={120} width={400}><AnalysisPanel a={a} model={model} result={result} warnings={warnings} runDim={runDim} units={units} /></FloatWin>}
       {forms.includes('plans') && <FloatWin title="แปลนทุกชั้น (XY)" onClose={() => closeForm('plans')} x={90} y={110} width={Math.min(760, window.innerWidth - 120)}>
-        <StoryPlans model={full} current={pz} onPick={(z) => { setPlanZ(z); if (!wins.plan) setWins((w) => ({ ...w, plan: true })); }} />
+        <StoryPlans model={full} current={pz} onPick={(z) => { setPlanZ(z); openPlan(); }} />
         <p className="dim" style={{ margin: 0, fontSize: 12.5 }}>คลิกแปลนเพื่อแสดงชั้นนั้นในหน้าต่างแปลน · คานลดระดับเป็นเส้นประสีส้ม · พื้นเป็นพื้นสีฟ้า</p>
       </FloatWin>}
       {forms.includes('checks') && a && <FloatWin title="ตรวจสอบด้วยมือ (Hand check)" onClose={() => closeForm('checks')} x={150} y={110} width={560}>
@@ -1337,13 +1370,13 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
         markPrefix={selMembers.every((m) => m.kind === 'column') ? 'C' : 'B'} onClose={() => setDialog(null)} onApply={addOp} />}
       {confirmNew && <div className="modal-back" onClick={() => setConfirmNew(false)}>
         <section className="modal" role="dialog" aria-label="สร้างโมเดลว่างใหม่" onClick={(event) => event.stopPropagation()} style={{ padding: 20 }}>
-          <h2>สร้างโมเดลว่างใหม่</h2><p>การแก้ไขที่ยังไม่บันทึกในโมเดลปัจจุบันจะหายไป</p>
+          <h2>สร้างโมเดลว่างใหม่</h2><p>ระบบจะบันทึกโมเดลปัจจุบันก่อนเปิดโมเดลว่าง</p>
           <button className="btn" onClick={() => setConfirmNew(false)}>กลับไปที่โมเดลเดิม</button>{' '}
-          <button className="btn btn-primary" onClick={() => { const grid = confirmNew === 'grid'; replaceModel(emptyBuilding); if (grid) setForms(['grid']); }}>สร้างโมเดลว่าง</button>
+          <button className="btn btn-primary" onClick={async () => { const grid = confirmNew === 'grid'; if (await replaceModel(emptyBuilding) && grid) setForms(['grid']); }}>สร้างโมเดลว่าง</button>
         </section>
       </div>}
-      {wizard && <Wizard initial={manual || imported ? defaultBuilding : params} onClose={() => setWizard(false)} onDone={(p) => {
-        replaceModel(p);
+      {wizard && <Wizard initial={manual || imported ? defaultBuilding : params} onClose={() => setWizard(false)} onDone={async (p) => {
+        if (!await replaceModel(p)) return;
         setToast('สร้างโมเดลแล้ว · ตรวจโมเดลก่อน Run');
       }} />}
       {report && a && ds && <Report model={model} params={params} a={a} ds={ds} ops={ops} warnings={warnings} engineer={user.name} result={result} level={pz} selected={selected} onClose={() => setReport(false)} />}

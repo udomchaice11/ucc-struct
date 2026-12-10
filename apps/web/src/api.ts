@@ -230,17 +230,19 @@ export const api = {
     return { ...p, ops: p.ops ?? [] };
   },
 
-  async saveProject(p: { id?: string; name: string; mode: Project['mode']; params: BuildingParams; ops: Op[]; model?: Model }): Promise<Project> {
+  async saveProject(p: { id?: string; requestId?: string; name: string; mode: Project['mode']; params: BuildingParams; ops: Op[]; model?: Model }): Promise<Project> {
     if ((await detectBackend()) === 'server') {
       const path = p.id ? `projects/${encodeURIComponent(p.id)}` : 'projects';
-      return (await call<{ project: Project }>(path, { method: p.id ? 'PUT' : 'POST', body: JSON.stringify(p) })).project;
+      return (await call<{ project: Project }>(path, {
+        method: p.id ? 'PUT' : 'POST', body: JSON.stringify(p), signal: AbortSignal.timeout(20_000),
+      })).project;
     }
     const all = ls.get<Project[]>(LS_PROJECTS, []);
-    const project: Project = { id: p.id ?? uid(), name: p.name, mode: p.mode, params: p.params, ops: p.ops, model: p.model ?? null, updatedAt: new Date().toISOString() };
+    const project: Project = { id: p.id ?? p.requestId ?? uid(), name: p.name, mode: p.mode, params: p.params, ops: p.ops, model: p.model ?? null, updatedAt: new Date().toISOString() };
     const i = all.findIndex((x) => x.id === project.id);
     if (i >= 0) all[i] = project;
     else all.push(project);
-    ls.set(LS_PROJECTS, all);
+    localStorage.setItem(LS_PROJECTS, JSON.stringify(all));
     return project;
   },
 };
