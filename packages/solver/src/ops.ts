@@ -5,9 +5,10 @@ import { validPtProfile } from './ptProfile';
 import { applyMassSource } from './massSource';
 import { pileGroupAxialSprings } from './foundationLoads';
 import { canMeshSlab, meshSlabs } from './meshSlabs';
+import { meshShellWalls, validShellWall } from './meshWalls';
 import { panelEdgeLoads, slabLoadForCase } from './slabs';
 import { cfdWindCaseId, cfdWindLoads, type CfdWindDirection, type CfdWindSummary } from './windCfd';
-import type { Combo, DOF6, Fix6, FoundationAssignment, Group, LoadCase, MemberDef, MemberLoad, Model, NodeDef, PtSlabLayout, SlabPanel } from './types';
+import type { Combo, DOF6, Fix6, FoundationAssignment, Group, LoadCase, MemberDef, MemberLoad, Model, NodeDef, PtSlabLayout, ShellWall, SlabPanel } from './types';
 
 export type ReleaseDof = 'T' | 'M2' | 'M3';
 
@@ -51,6 +52,7 @@ export type Op =
   /** Slab panel on level z; its weight, SDL and LL go to the edge beams (kN/m², thickness m) */
   | { op: 'slab'; id?: string; replaceId?: string; x0: number; y0: number; x1: number; y1: number; z: number; type: 'two-way' | 'one-way-x' | 'one-way-y' | 'post-tensioned'; t: number; sdl: number; ll: number; mesh?: SlabPanel['mesh'] }
   | { op: 'slabMesh'; ids: string[]; mesh: NonNullable<SlabPanel['mesh']> | null }
+  | { op: 'shellWall'; id: string; wall: ShellWall | null }
   | { op: 'slabDelete'; ids: string[] }
   | { op: 'replicateStory'; members: string[]; from: number; to: number; loads: boolean; slabs: boolean };
 
@@ -609,6 +611,16 @@ export function applyOps(base: Model, ops: Op[]): { model: Model; warnings: stri
         m.meta = { ...m.meta, slabs: slabs.map((panel) => ids.has(panel.id) ? { ...panel, mesh: o.mesh ?? undefined } : panel) };
         break;
       }
+      case 'shellWall': {
+        if (o.wall && (!validShellWall(o.wall) || o.wall.id !== o.id || !m.materials.some((material) => material.id === o.wall!.material))) {
+          warnings.push(`ผนัง ${o.id}: ตรวจระยะและวัสดุ Shell`);
+          break;
+        }
+        const shellWalls = (m.meta?.shellWalls ?? []).filter((wall) => wall.id !== o.id);
+        if (o.wall) shellWalls.push(o.wall);
+        m.meta = { ...m.meta, shellWalls };
+        break;
+      }
       case 'slabDelete': {
         const ids = new Set(o.ids);
         m.meta = { ...m.meta, slabs: (m.meta?.slabs ?? []).filter((p) => !ids.has(p.id)) };
@@ -724,9 +736,18 @@ export function applyOps(base: Model, ops: Op[]): { model: Model; warnings: stri
       }
     }
   }
-  if (m.meta?.slabs?.some((panel) => panel.mesh)) {
-    const candidate = clone(m);
-    const errors = meshSlabs(candidate, (id, fractions) => splitMember(candidate, id, fractions));
+  const hasSlabMesh = m.meta?.slabs?.some((panel) => panel.mesh), hasWallMesh = m.meta?.shellWalls?.length;
+  if (hasSlabMesh || hasWallMesh) {
+    const compileMesh = (seeds?: NodeDef[]) => {
+      const candidate = clone(m);
+      const split = (id: string, cuts: number[]) => splitMember(candidate, id, cuts);
+      const errors = meshShellWalls(candidate, 'seed', undefined, seeds ?? m.nodes);
+      if (!errors.length) errors.push(...meshSlabs(candidate, split));
+      if (!errors.length) errors.push(...meshShellWalls(candidate, 'elements', split));
+      return { candidate, errors };
+    };
+    let { candidate, errors } = compileMesh();
+    if (!errors.length && hasSlabMesh && hasWallMesh) ({ candidate, errors } = compileMesh(candidate.nodes));
     if (errors.length) {
       m.meta = { ...m.meta, meshErrors: errors };
       warnings.push(...errors);

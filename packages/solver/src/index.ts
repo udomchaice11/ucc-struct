@@ -23,6 +23,8 @@ export * from './seismicRegulation';
 export * from './windCfd';
 export { findBay, findSlabGridBay, panelEdgeLoads, slabLoadForCase, unsupportedSlabEdges, type Bay } from './slabs';
 export { canMeshSlab } from './meshSlabs';
+export { validShellWall } from './meshWalls';
+export { floorShellSectionCut, type FloorShellCut } from './shellCut';
 export { rcmOrder, type AnalysisOptions, type AnalysisLocation, type ModalOptions, type SecondOrderOptions } from './analyze';
 export { SparseLdl, type LinearSolver } from './linearSystem';
 export { wasmAmdOrdering, wasmSparseKernel } from './wasmSparse';

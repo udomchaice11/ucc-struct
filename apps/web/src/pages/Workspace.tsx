@@ -26,6 +26,7 @@ import { AnalysisPanel, BenchPanel, DesignPanel, GroupsPanel, LoadsPanel, Materi
 import Report from '../components/Report';
 import ResultsDock, { type DisplacementAxis, type ResultLayer, type ResultSource } from '../components/ResultsDock';
 import ShellResults, { type ShellComponent } from '../components/ShellResults';
+import ShellWallsForm from '../components/ShellWallsForm';
 import SeismicRegulation from '../components/SeismicRegulation';
 import { SlabFields, ptScope } from '../components/SlabFields';
 import { continuousBeamLine } from '../lib/beamPattern';
@@ -55,7 +56,7 @@ import { UNIT_SYS, unitOf, type UnitSys } from '../lib/units';
 
 const WindCfd = lazy(() => import('../components/WindCfd'));
 
-type Form = 'replicate' | 'beamGroups' | 'tables' | 'runCases' | 'snap' | 'diaphragm' | 'foundations' | 'modelCheck' | 'runLog' | 'designCode' | 'massSource' | 'modal' | 'spectrum' | 'spectrumSettings' | 'shellResults' | 'ptLayout' | 'memberLoads' | 'lateral' | 'windCfd' | 'roof' | 'loadDefinitions' | 'memberName' | 'reactions' | 'model' | 'grid' | 'materials' | 'sections' | 'loads' | 'groups' | 'analysis' | 'bench' | 'modules' | 'shortcuts' | 'about' | 'plans' | 'checks' | 'ai' | 'slabs' | 'start' | 'seismicRegulation';
+type Form = 'replicate' | 'beamGroups' | 'tables' | 'runCases' | 'snap' | 'diaphragm' | 'foundations' | 'modelCheck' | 'runLog' | 'designCode' | 'massSource' | 'modal' | 'spectrum' | 'spectrumSettings' | 'shellResults' | 'shellWalls' | 'ptLayout' | 'memberLoads' | 'lateral' | 'windCfd' | 'roof' | 'loadDefinitions' | 'memberName' | 'reactions' | 'model' | 'grid' | 'materials' | 'sections' | 'loads' | 'groups' | 'analysis' | 'bench' | 'modules' | 'shortcuts' | 'about' | 'plans' | 'checks' | 'ai' | 'slabs' | 'start' | 'seismicRegulation';
 type Pane = 0 | 1;
 type PaneDisplay = { display: Display; displacement?: DisplacementAxis; choice: { source: ResultSource; id: string } };
 const freshPane = (): PaneDisplay => ({ display: 'none', choice: { source: 'combo', id: 'U2' } });
@@ -284,7 +285,14 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
   const inspectModel = () => {
     const errors = checkModel(model);
     if (manual) {
-      const inUse = new Set(model.members.flatMap((member) => [member.i, member.j]));
+      const endsByFrame = new Map<string, Set<string>>();
+      for (const member of model.members) {
+        const id = member.meshParent ?? member.id;
+        const ends = endsByFrame.get(id) ?? new Set<string>();
+        for (const joint of [member.i, member.j]) if (!ends.delete(joint)) ends.add(joint);
+        endsByFrame.set(id, ends);
+      }
+      const inUse = new Set([...endsByFrame.values()].flatMap((ends) => [...ends]));
       const node = model.nodes.find((joint) => inUse.has(joint.id) && !stories.some((story) => Math.abs(joint.z - story.z) < 1e-6));
       if (node) errors.push({ node: node.id, message: `จุดต่อ ${node.id} อยู่ที่ ${fmt(node.z)} m นอกระดับชั้นที่กำหนด · ตรวจชิ้นส่วนหลังแก้ระดับชั้น` });
     }
@@ -486,6 +494,11 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
     if (o.op === 'merge' && o.a === o.b) { setToast('ช่วง mesh ที่เลือกอยู่ในคานตัวเดียวกัน'); return false; }
     const next = [...ops, o];
     const { model: candidate, warnings: w } = applyOps(base, next);
+    if (o.op === 'shellWall' && o.wall && (candidate.meta?.meshErrors?.length
+      || !candidate.meta?.shellWalls?.some((wall) => wall.id === o.id && JSON.stringify(wall) === JSON.stringify(o.wall)))) {
+      setToast(w.at(-1) ?? 'เพิ่มผนัง Shell ไม่สำเร็จ');
+      return false;
+    }
     if (((o.op === 'addMember' || o.op === 'replicateStory') && candidate.members.length === full.members.length
       && candidate.meta?.slabs?.length === full.meta?.slabs?.length)
       || (o.op === 'diaphragm' && w.length > edited.warnings.length && w.at(-1)?.includes('diaphragm'))) {
@@ -895,6 +908,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
       { label: 'ฐานรากและกลุ่มเสาเข็ม…', run: () => openForm('foundations') },
       { label: 'Mass Source · ที่มาของมวล…', run: () => openForm('massSource') },
       { label: 'ระบบพื้นและพื้นรายช่อง (Slabs)…', run: () => openForm('slabs') },
+      { label: 'ผนังและแกน Core (Shell)…', run: () => openForm('shellWalls') },
       { label: 'โมเดลและประวัติการแก้ไข…', run: () => openForm('model') },
     ] },
     { label: 'Draw', items: [
@@ -1475,6 +1489,13 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
       </FloatWin>}
       {forms.includes('shellResults') && hasShell && <FloatWin title="ผล Shell" centered width={440} onClose={() => closeForm('shellResults')}>
         <ShellResults model={model} result={result} component={shellComponent} onComponent={setShellComponent} units={units} />
+      </FloatWin>}
+      {forms.includes('shellWalls') && <FloatWin title="ผนังและแกน Core (Shell)" centered width={460} onClose={() => closeForm('shellWalls')}>
+        <ShellWallsForm model={full} level={pz} onApply={(wall) => {
+          if (!addOp({ op: 'shellWall', id: wall.id, wall })) return false;
+          open3d();
+          return true;
+        }} onRemove={(id) => addOp({ op: 'shellWall', id, wall: null })} />
       </FloatWin>}
       {forms.includes('slabs') && <FloatWin title={`พื้น · ชั้น ${storyName}`} onClose={() => closeForm('slabs')} x={110} y={120} width={460}>
         {!imported && !manual && <details>
