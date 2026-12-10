@@ -6,7 +6,7 @@ export default function ModelFoundations({ model, preferredNode, result, onApply
   model: Model; preferredNode?: string; result: LoadResult | null;
   onApply: (node: string, value: FoundationAssignment | null) => void;
 }) {
-  const supports = model.supports.filter((support) => support.fix[2]);
+  const supports = model.supports.filter((support) => support.fix[2] || (support.spring?.[2] ?? 0) > 0);
   const [node, setNode] = useState(preferredNode && supports.some((item) => item.node === preferredNode) ? preferredNode : supports[0]?.node ?? '');
   const [draft, setDraft] = useState<Record<string, string>>({});
   const [factor, setFactor] = useState('0');

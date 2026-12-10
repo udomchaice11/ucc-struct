@@ -609,6 +609,7 @@ class Ctl {
       if (this.visibleNodes && !this.visibleNodes.has(s.node)) continue;
       const n = nodes.get(s.node);
       if (!n) continue;
+      if (s.spring?.some((k) => k > 0)) this.stat.add(this.tag('K', n.x, n.y, n.z, 'memtag', 6));
       const [ux, uy, uz, rx, ry, rz] = s.fix;
       const fixed = ux && uy && uz && rx && ry && rz;
       const pinned = ux && uy && uz && !rx && !ry;

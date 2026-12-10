@@ -5,7 +5,7 @@ import { validPtProfile } from './ptProfile';
 import { applyMassSource } from './massSource';
 import { panelEdgeLoads, slabLoadForCase } from './slabs';
 import { cfdWindCaseId, cfdWindLoads, type CfdWindDirection, type CfdWindSummary } from './windCfd';
-import type { Combo, Fix6, FoundationAssignment, Group, LoadCase, MemberDef, MemberLoad, Model, NodeDef, PtSlabLayout, SlabPanel } from './types';
+import type { Combo, DOF6, Fix6, FoundationAssignment, Group, LoadCase, MemberDef, MemberLoad, Model, NodeDef, PtSlabLayout, SlabPanel } from './types';
 
 export type ReleaseDof = 'T' | 'M2' | 'M3';
 
@@ -45,6 +45,7 @@ export type Op =
   | { op: 'assignSlabLoad'; slab: string; case: string; q: number }
   /** Joint restraints UX UY UZ RX RY RZ; null removes the support */
   | { op: 'support'; nodes: string[]; fix: Fix6 | null }
+  | { op: 'jointSpring'; nodes: string[]; stiffness: DOF6 }
   /** Slab panel on level z; its weight, SDL and LL go to the edge beams (kN/m², thickness m) */
   | { op: 'slab'; id?: string; replaceId?: string; x0: number; y0: number; x1: number; y1: number; z: number; type: 'two-way' | 'one-way-x' | 'one-way-y' | 'post-tensioned'; t: number; sdl: number; ll: number }
   | { op: 'slabDelete'; ids: string[] }
@@ -369,7 +370,7 @@ export function applyOps(base: Model, ops: Op[]): { model: Model; warnings: stri
     switch (o.op) {
       case 'foundation': {
         const value = o.value;
-        if (value && (!m.supports.some((support) => support.node === o.node && support.fix[2]) || value.node !== o.node
+        if (value && (!m.supports.some((support) => support.node === o.node && (support.fix[2] || (support.spring?.[2] ?? 0) > 0)) || value.node !== o.node
           || !Number.isInteger(value.count) || value.count < 1 || value.count > 9
           || [value.diameter, value.spacing, value.thickness, value.pileLength].some((number) => !Number.isFinite(number) || number <= 0)
           || (value.count > 1 && value.spacing < value.diameter))) {
@@ -519,8 +520,36 @@ export function applyOps(base: Model, ops: Op[]): { model: Model; warnings: stri
       case 'support': {
         const ids = new Set(o.nodes.filter((id) => m.nodes.some((n) => n.id === id)));
         if (ids.size < o.nodes.length) warnings.push(`ไม่พบ node ${o.nodes.length - ids.size} จุด`);
+        const prior = new Map(m.supports.map((support) => [support.node, support]));
         m.supports = m.supports.filter((sp) => !ids.has(sp.node));
-        if (o.fix && o.fix.some(Boolean)) for (const id of ids) m.supports.push({ node: id, fix: [...o.fix] as Fix6 });
+        if (o.fix?.some(Boolean)) for (const node of ids) {
+          const fix = [...o.fix] as Fix6;
+          const spring = prior.get(node)?.spring?.map((k, q) => fix[q] ? 0 : k) as DOF6 | undefined;
+          m.supports.push({ node, fix, ...(spring?.some((k) => k > 0) ? { spring } : {}) });
+        }
+        break;
+      }
+      case 'jointSpring': {
+        const stiffness = o.stiffness;
+        if (!Array.isArray(stiffness) || stiffness.length !== 6 || stiffness.some((k) => !Number.isFinite(k) || k < 0)) {
+          warnings.push('กำหนดค่าความแข็งสปริง 6 ทิศเป็นตัวเลขตั้งแต่ศูนย์ขึ้นไป');
+          break;
+        }
+        const connected = new Set([
+          ...m.members.flatMap((member) => [member.i, member.j]),
+          ...(m.shells ?? []).flatMap((shell) => shell.nodes),
+        ]);
+        const targets = new Set(o.nodes.filter((id) => connected.has(id)));
+        if (targets.size < new Set(o.nodes).size) warnings.push('ข้ามจุดต่อที่ไม่เชื่อมกับชิ้นส่วน');
+        const prior = new Map(m.supports.map((support) => [support.node, support]));
+        m.supports = m.supports.filter((support) => !targets.has(support.node));
+        const hasSpring = stiffness.some((k) => k > 0);
+        for (const node of targets) {
+          const fix = stiffness.map((k, q) => !k && (prior.get(node)?.fix[q] ?? false)) as Fix6;
+          if (hasSpring || fix.some(Boolean)) {
+            m.supports.push({ node, fix, ...(hasSpring ? { spring: [...stiffness] as DOF6 } : {}) });
+          }
+        }
         break;
       }
       case 'slab': {
@@ -742,6 +771,8 @@ export function floorModel(full: Model, z: number): Model {
     name: `${full.name} · พื้นชั้น ${story}`,
     nodes: full.nodes.filter((n) => used.has(n.id)),
     members: beams,
+    shells: undefined,
+    shellLoads: undefined,
     supports: [...supports.values()],
     nodalLoads: full.nodalLoads.filter((load) => used.has(load.node) && caseIds.has(load.case)),
     memberLoads: full.memberLoads.filter((l) => ids.has(l.member) && caseIds.has(l.case)),

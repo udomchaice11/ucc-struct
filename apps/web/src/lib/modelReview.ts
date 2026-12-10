@@ -14,6 +14,7 @@ export function analysisSubset(model: Model, selected: readonly string[] | null)
     ...model,
     cases: model.cases.filter((load) => ids.has(load.id)),
     memberLoads: model.memberLoads.filter((load) => ids.has(load.case)),
+    shellLoads: model.shellLoads?.filter((load) => ids.has(load.case)),
     nodalLoads: model.nodalLoads.filter((load) => ids.has(load.case)),
     combos: model.combos.flatMap((combo) => {
       const items = Object.entries(combo.factors);

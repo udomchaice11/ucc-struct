@@ -13,7 +13,7 @@ export function checkModel(model: Model): ModelIssue[] {
   const sections = new Set(model.sections.map((section) => section.id));
   const materials = new Set(model.materials.map((material) => material.id));
   if (nodes.size > MAX_NODES) issue(`โมเดลเกิน ${MAX_NODES.toLocaleString()} จุดต่อ · ลองเลือกวิเคราะห์ XY ทีละชั้น`);
-  if (!model.members.length) issue('โมเดลไม่มีชิ้นส่วนสำหรับวิเคราะห์');
+  if (!model.members.length && !model.shells?.length) issue('โมเดลไม่มีชิ้นส่วนสำหรับวิเคราะห์');
   if (nodes.size !== model.nodes.length) issue('พบรหัสจุดต่อซ้ำ');
   const memberIds = new Set<string>();
   const lengths = new Map<string, number>();
@@ -36,6 +36,22 @@ export function checkModel(model: Model): ModelIssue[] {
     }
     if (!sections.has(member.section) || !materials.has(member.material)) issue(`${member.id}: ไม่พบหน้าตัดหรือวัสดุ`, { member: member.id });
   }
+  const shellIds = new Set<string>();
+  if (model.shells?.length && model.analysis && model.analysis.dim !== '3D') issue('แผง Shell ใช้การวิเคราะห์โครง 3D');
+  for (const shell of model.shells ?? []) {
+    const target = { node: shell.nodes?.[0] };
+    if (shellIds.has(shell.id)) issue(`Shell ${shell.id}: รหัสซ้ำ`, target);
+    shellIds.add(shell.id);
+    if (!Array.isArray(shell.nodes) || shell.nodes.length !== 4 || new Set(shell.nodes).size !== 4 || shell.nodes.some((id) => !nodes.has(id))) {
+      issue(`Shell ${shell.id}: ตรวจจุดต่อทั้งสี่`, target);
+      continue;
+    }
+    if (!materials.has(shell.material) || !(shell.thickness > 0) || !Number.isFinite(shell.thickness)) issue(`Shell ${shell.id}: ตรวจวัสดุและความหนา`, target);
+    for (let i = 0; i < 4; i++) {
+      const a = shell.nodes[i], b = shell.nodes[(i + 1) % 4];
+      connect(a, b); connect(b, a);
+    }
+  }
   const groups = new Set<string>();
   for (const diaphragm of model.diaphragms ?? []) {
     const joints = [...new Set(diaphragm.nodes)];
@@ -49,8 +65,16 @@ export function checkModel(model: Model): ModelIssue[] {
   }
   const dim = model.analysis?.dim;
   const activeDofs = dim === 'XY' ? [2, 3, 4] : dim === 'XZ' ? [0, 2, 4] : [0, 1, 2, 3, 4, 5];
-  const anchors = new Set(model.supports.filter((support) => activeDofs.some((dof) => support.fix[dof])).map((support) => support.node));
-  for (const support of model.supports) if (!nodes.has(support.node)) issue(`จุดรองรับ ${support.node}: ไม่พบจุดต่อ`);
+  const anchors = new Set(model.supports.filter((support) => activeDofs.some((dof) => support.fix[dof] || (support.spring?.[dof] ?? 0) > 0)).map((support) => support.node));
+  for (const support of model.supports) {
+    if (!nodes.has(support.node)) issue(`จุดรองรับ ${support.node}: ไม่พบจุดต่อ`);
+    if (!support.spring) continue;
+    if (!Array.isArray(support.spring) || support.spring.length !== 6 || support.spring.some((k) => !Number.isFinite(k) || k < 0)) {
+      issue(`สปริง ${support.node}: ตรวจค่าความแข็งทั้ง 6 ทิศ`, { node: support.node });
+    } else if (!graph.has(support.node) && support.spring.some((k) => k > 0)) {
+      issue(`สปริง ${support.node}: จุดต่อไม่เชื่อมกับชิ้นส่วน`, { node: support.node });
+    }
+  }
   const visited = new Set<string>();
   for (const id of graph.keys()) {
     if (visited.has(id)) continue;
@@ -67,6 +91,9 @@ export function checkModel(model: Model): ModelIssue[] {
   }
 
   const caseIds = new Set(model.cases.map((item) => item.id));
+  for (const load of model.shellLoads ?? []) {
+    if (!shellIds.has(load.shell) || !caseIds.has(load.case) || !Number.isFinite(load.pressure)) issue(`โหลด Shell ${load.shell} · ${load.case}: ตรวจแผงและกรณีโหลด`);
+  }
   if (!caseIds.size) issue('กำหนด Load Case อย่างน้อยหนึ่งรายการ');
   if (caseIds.size !== model.cases.length) issue('พบรหัส Load Case ซ้ำ');
   for (const load of model.nodalLoads) {

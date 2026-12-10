@@ -41,6 +41,7 @@ export function opText(o: Op): string {
     case 'addMember': return `วาด${o.kind === 'column' ? 'เสา' : 'คาน'} ${Math.round(o.size[0] * 100)}×${Math.round(o.size[1] * 100)} cm จาก (${o.p1.map((v) => fmt(v, 2)).join(', ')}) ถึง (${o.p2.map((v) => fmt(v, 2)).join(', ')})`;
     case 'lineLoad': return `น้ำหนักแผ่ ${fmt(-o.w, 2)} kN/m (${o.case}) · ${o.members.length} ชิ้น`;
     case 'support': return o.fix ? `จุดรองรับ ${supportName(o.fix)} · ${o.nodes.length} จุด` : `ลบจุดรองรับ · ${o.nodes.length} จุด`;
+    case 'jointSpring': return `${o.stiffness.some((k) => k > 0) ? 'กำหนด' : 'ลบ'}สปริง · ${o.nodes.length} จุด`;
     case 'slab': return `พื้น${o.type === 'two-way' ? 'สองทาง' : 'ทางเดียว'} ${Math.round(o.t * 100)} cm (${fmt(o.x1 - o.x0, 2)}×${fmt(o.y1 - o.y0, 2)} m) SDL ${o.sdl} LL ${o.ll} kN/m²`;
     case 'slabDelete': return `ลบพื้น ${o.ids.join(', ')}`;
   }

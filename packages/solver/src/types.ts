@@ -82,7 +82,29 @@ export interface SupportDef {
   node: string;
   /** Restrained DOFs: UX, UY, UZ, RX, RY, RZ */
   fix: Fix6;
+  /** Diagonal, bilateral springs in global UX, UY, UZ (kN/m), RX, RY, RZ (kN·m/rad). */
+  spring?: DOF6;
 }
+
+export interface ShellDef {
+  id: string;
+  /** Four distinct corners in perimeter order. Axes 1 and 3 follow the first edge and normal. */
+  nodes: [string, string, string, string];
+  material: string;
+  /** Thickness in metres. */
+  thickness: number;
+}
+
+export interface ShellLoad {
+  case: string;
+  shell: string;
+  /** Uniform pressure in kN/m² along the shell normal; use GZ for vertical loading. */
+  pressure: number;
+  dir?: 'normal' | 'GZ';
+}
+
+/** Local N11, N22, N12 (kN/m), M11, M22, M12 (kN·m/m), V13, V23 (kN/m). */
+export type ShellForces = [number, number, number, number, number, number, number, number];
 
 export type CaseKind = 'dead' | 'superdead' | 'live' | 'wind' | 'seismic' | 'other';
 
@@ -250,6 +272,8 @@ export interface Model {
   cases: LoadCase[];
   nodalLoads: NodalLoad[];
   memberLoads: MemberLoad[];
+  shells?: ShellDef[];
+  shellLoads?: ShellLoad[];
   combos: Combo[];
   diaphragms?: Diaphragm[];
   groups?: Group[];
@@ -280,6 +304,8 @@ export interface LoadResult {
   local: Record<string, Float64Array>;
   /** Member loads as local segments */
   segs: Record<string, Seg[]>;
+  /** Resultants at the natural centre of each shell. */
+  shells?: Record<string, ShellForces>;
   /** Rigid-diaphragm master displacements */
   dia?: Record<string, { x: number; y: number; ux: number; uy: number; rz: number }>;
 }
@@ -287,6 +313,7 @@ export interface LoadResult {
 export interface AnalysisStats {
   nodes: number;
   members: number;
+  shells?: number;
   dof: number;
   equations: number;
   profile: number;

@@ -561,6 +561,10 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
     }
     return { nodes: full.supports.map((s) => s.node), note: 'จุดรองรับทั้งหมดในโมเดล' };
   };
+  const supportDialog = dialog === 'support' || dialog === 'jointSpring' ? supportTargets() : undefined;
+  const springAssignments = dialog === 'jointSpring' ? supportDialog?.nodes.map((id) => full.supports.find((support) => support.node === id)?.spring) : undefined;
+  const firstSpring = springAssignments?.[0];
+  const sharedSpring = firstSpring && springAssignments?.every((spring) => firstSpring.every((k, i) => k === (spring?.[i] ?? 0))) ? firstSpring : undefined;
   const slabsOnLevel = () => {
     const gx = full.meta?.gridX ?? [], gy = full.meta?.gridY ?? [];
     const out: Op[] = [];
@@ -607,6 +611,9 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
   const fname = safeName(full.name);
   const exportAs = (kind: string) => {
     try {
+      if (['s2k', 'b2k', 'e2k', 'mgt', 'mct'].includes(kind) && full.supports.some((support) => support.spring?.some((k) => k > 0))) {
+        throw new Error('ตัวส่งออกรูปแบบนี้ยังไม่รองรับความแข็งสปริงจุดต่อ บันทึกโปรเจกต์ใน UCC เพื่อเก็บโมเดลพร้อมสปริง');
+      }
       switch (kind) {
         case 's2k': download(`${fname}.s2k`, io.writeS2K(full)); break;
         case 'b2k': download(`${fname}.b2k`, io.writeS2K(full, 'CSiBridge')); break;
@@ -859,6 +866,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
     ] },
     { label: 'Assign', items: [
       { label: 'จุดรองรับ (Joint Restraints)…', icon: <Anchor size={14} />, run: () => setDialog('support') },
+      { label: 'สปริงจุดต่อ (Joint Springs)…', run: () => setDialog('jointSpring') },
       { sep: true },
       { label: 'หน้าตัด (Frame Section)…', run: () => setDialog('section'), disabled: none },
       { label: 'ปลดแรง Moment / Torsion (Releases)…', icon: <Unlink size={14} />, run: () => setDialog('release'), disabled: none },
@@ -1428,7 +1436,9 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
         {importInfo.warnings.length > 0 && <ul style={{ margin: 0, paddingLeft: 18, fontSize: 13.5, color: 'var(--mute)' }}>{importInfo.warnings.map((w) => <li key={w}>{w}</li>)}</ul>}
       </FloatWin>}
 
-      {dialog && <OpDialog kind={dialog} selected={dialog === 'support' ? supportTargets().nodes : dialog === 'stair' || dialog === 'drop' ? selBeams.map((m) => m.id) : selected} targetNote={dialog === 'support' ? supportTargets().note : undefined}
+      {dialog && <OpDialog key={dialog} kind={dialog} selected={supportDialog?.nodes ?? (dialog === 'stair' || dialog === 'drop' ? selBeams.map((m) => m.id) : selected)}
+        targetNote={supportDialog?.note} springDefaults={sharedSpring}
+        onSprings={dialog === 'support' ? () => setDialog('jointSpring') : undefined}
         defaults={{ b: firstSec?.b ?? params.beam.b, h: firstSec?.h ?? params.beam.h, colB: params.column.b, colH: params.column.h }}
         sections={full.sections} cases={full.cases.map((c) => ({ id: c.id, name: c.name }))} designNames={(full.designGroups ?? []).map((g) => g.name)}
         markPrefix={selMembers.every((m) => m.kind === 'column') ? 'C' : 'B'} onClose={() => setDialog(null)} onApply={addOp} />}

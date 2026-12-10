@@ -1,10 +1,10 @@
 import { useState, type ReactNode } from 'react';
 import { X } from 'lucide-react';
-import { stairLoads, type Fix6, type Op, type ReleaseDof } from '@udomstr/solver';
+import { stairLoads, type DOF6, type Fix6, type Op, type ReleaseDof } from '@udomstr/solver';
 import { fmt } from '../lib/format';
 import { NumField, Seg, Toggle } from './Fields';
 
-export type DialogKind = 'divide' | 'mesh' | 'release' | 'section' | 'columnOnBeam' | 'stair' | 'group' | 'drop' | 'color' | 'lineLoad' | 'designGroup' | 'support';
+export type DialogKind = 'divide' | 'mesh' | 'release' | 'section' | 'columnOnBeam' | 'stair' | 'group' | 'drop' | 'color' | 'lineLoad' | 'designGroup' | 'support' | 'jointSpring';
 
 const FIX_PRESETS: { id: string; label: string; fix: Fix6 | null; note: string }[] = [
   { id: 'fixed', label: 'ยึดแน่น Fixed', fix: [true, true, true, true, true, true], note: 'Ux Uy Uz Rx Ry Rz' },
@@ -33,13 +33,16 @@ function Shell({ title, sub, children, onClose, onOk, okLabel = 'ใช้คำ
   );
 }
 
-export default function OpDialog({ kind, selected, defaults, cases = [], sections = [], designNames = [], markPrefix = 'B', targetNote, onClose, onApply }: {
+export default function OpDialog({ kind, selected, defaults, cases = [], sections = [], designNames = [], markPrefix = 'B', targetNote, springDefaults, onSprings, onClose, onApply }: {
   kind: DialogKind; selected: string[]; defaults: { b: number; h: number; colB: number; colH: number }; cases?: { id: string; name: string }[]; sections?: { id: string; name: string }[]; designNames?: string[]; markPrefix?: string;
   /** Support dialog: how the joints were chosen */
   targetNote?: string;
+  springDefaults?: DOF6;
+  onSprings?: () => void;
   onClose: () => void; onApply: (o: Op) => void;
 }) {
   const [fix, setFix] = useState<Fix6>([true, true, true, true, true, true]);
+  const [springInputs, setSpringInputs] = useState(() => (springDefaults ?? [0, 0, 0, 0, 0, 0]).map(String));
   const [n, setN] = useState(kind === 'mesh' ? 4 : 2);
   const [end, setEnd] = useState<'i' | 'j' | 'both'>('both');
   const [dofs, setDofs] = useState<Record<ReleaseDof, boolean>>({ M3: true, M2: false, T: false });
@@ -167,8 +170,26 @@ export default function OpDialog({ kind, selected, defaults, cases = [], section
             </div>
           </div>
           <p className="dim" style={{ margin: 0, fontSize: 12.5 }}>โครง 3 มิติที่ทุกฐานเป็นลูกกลิ้งจะไม่มีอะไรต้านแรงด้านข้าง โปรแกรมจะแจ้งว่าโครงสร้างไม่เสถียร ฐานรากออกแบบจากแรงปฏิกิริยาตามจุดรองรับที่ตั้ง</p>
+          {onSprings && <button type="button" className="btn" onClick={onSprings}>กำหนดสปริงจุดต่อ</button>}
         </Shell>
       );
+    case 'jointSpring': {
+      const stiffness = springInputs.map(Number) as DOF6;
+      return (
+        <Shell title="สปริงจุดต่อ (Joint Springs)" sub={`${selected.length} จุด · ${targetNote ?? ''}`} onClose={onClose}
+          onOk={() => onApply({ op: 'jointSpring', nodes: selected, stiffness })}
+          okDisabled={!selected.length || springInputs.some((value) => value === '') || stiffness.some((k) => !Number.isFinite(k) || k < 0)} okLabel="ใช้ค่าสปริง">
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 10 }}>
+            {['UX', 'UY', 'UZ', 'RX', 'RY', 'RZ'].map((dof, index) => <label className="field" key={dof}>
+              {dof} <span className="dim">{index < 3 ? 'kN/m' : 'kN·m/rad'}</span>
+              <input type="number" className="input num" value={springInputs[index]} min={0} step="any" required
+                onChange={(event) => setSpringInputs(springInputs.map((value, i) => i === index ? event.target.value : value))} />
+            </label>)}
+          </div>
+          <p className="dim" style={{ margin: 0 }}>ใช้แกนอาคารและค่าความแข็งเชิงเส้นทั้งสองทิศทาง ค่ามากกว่า 0 จะแทนการยึดแน่นในทิศนั้น ใส่ 0 เพื่อลบสปริงเดิม</p>
+        </Shell>
+      );
+    }
     case 'group':
       return (
         <Shell title="บันทึกเป็นกลุ่ม" sub={count} onClose={onClose} onOk={() => onApply({ op: 'group', name: name.trim(), members: selected })} okDisabled={!name.trim()} okLabel="บันทึกกลุ่ม">

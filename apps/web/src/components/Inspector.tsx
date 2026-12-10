@@ -56,7 +56,7 @@ export default function Inspector({ model, analysisModel = model, onRename, onLo
           <h2 style={{ fontSize: 16 }}>{nodes.length === 1 ? <span className="num" style={{ fontFamily: 'var(--mono)' }}>Joint {nodes[0].id}</span> : `เลือก ${nodes.length} จุดต่อ`}</h2>
           <button className="icon-btn" onClick={() => onSelectNodes?.([])} aria-label="ยกเลิกการเลือก"><X size={16} /></button>
         </div>
-        <p className="dim" style={{ margin: 0, fontSize: 13 }}>ตั้งจุดรองรับได้ที่ Assign › จุดรองรับ</p>
+        <p className="dim" style={{ margin: 0, fontSize: 13 }}>ตั้งจุดรองรับหรือสปริงได้ที่ Assign</p>
         {nodes.slice(0, 6).map((n) => {
           const sp = model.supports.find((s) => s.node === n.id);
           const r = result?.reactions[n.id];
@@ -68,6 +68,10 @@ export default function Inspector({ model, analysisModel = model, onRename, onLo
               <table className="table"><tbody>
                 <tr><td className="mute">X, Y, Z</td><td className="r num">{fmt(n.x, 3)}, {fmt(n.y, 3)}, {fmt(n.z, 3)} m</td></tr>
                 <tr><td className="mute">จุดรองรับ</td><td className="r">{sp ? supportName(sp.fix) : '—'}</td></tr>
+                {sp?.spring && <>
+                  <tr><td className="mute">สปริง UX, UY, UZ</td><td className="r num">{sp.spring.slice(0, 3).map((k) => fmt(k, 2)).join(', ')} kN/m</td></tr>
+                  <tr><td className="mute">สปริง RX, RY, RZ</td><td className="r num">{sp.spring.slice(3).map((k) => fmt(k, 2)).join(', ')} kN·m/rad</td></tr>
+                </>}
                 {d && <tr><td className="mute">Ux, Uy, Uz · {result?.id}</td><td className="r num">{d.map((v) => fmt(v * 1000, 2)).join(', ')} mm</td></tr>}
                 {r && <tr><td className="mute">FX, FY, FZ</td><td className="r num">{r.slice(0, 3).map((v) => fmt(v * U.f, U.d)).join(', ')} {U.F}</td></tr>}
                 {r && <tr><td className="mute">MX, MY, MZ</td><td className="r num">{r.slice(3).map((v) => fmt(v * U.f, U.d)).join(', ')} {U.M}</td></tr>}

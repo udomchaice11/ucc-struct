@@ -44,6 +44,27 @@ export function appliedTotals(model: Model, caseId: string): [number, number, nu
       out[2] -= lc.selfWeight * lk.material.get(m.material)!.gamma * lk.section.get(m.section)!.A * L;
     }
   }
+  // Independent pressure takeoff by area vectors instead of FEM quadrature.
+  const shellAreas = new Map<string, [number, number, number]>();
+  for (const shell of model.shells ?? []) {
+    const [a, b, c, d] = shell.nodes.map((id) => lk.node.get(id)!);
+    const bx = b.x - a.x, by = b.y - a.y, bz = b.z - a.z;
+    const cx = c.x - a.x, cy = c.y - a.y, cz = c.z - a.z;
+    const dx = d.x - a.x, dy = d.y - a.y, dz = d.z - a.z;
+    const area: [number, number, number] = [
+      ((by - dy) * cz - (bz - dz) * cy) / 2,
+      ((bz - dz) * cx - (bx - dx) * cz) / 2,
+      ((bx - dx) * cy - (by - dy) * cx) / 2,
+    ];
+    shellAreas.set(shell.id, area);
+    if (lc?.selfWeight) out[2] -= lc.selfWeight * lk.material.get(shell.material)!.gamma * shell.thickness * Math.hypot(...area);
+  }
+  for (const load of model.shellLoads ?? []) {
+    const area = shellAreas.get(load.shell);
+    if (load.case !== caseId || !area) continue;
+    if (load.dir === 'GZ') out[2] += load.pressure * Math.hypot(...area);
+    else for (let k = 0; k < 3; k++) out[k] += load.pressure * area[k];
+  }
   return out;
 }
 
