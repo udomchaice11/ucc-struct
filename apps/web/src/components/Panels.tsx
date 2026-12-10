@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Trash2, Wand2 } from 'lucide-react';
 import {
-  autoGroups, benchmarks, relErr,
+  autoGroups, benchmarks, CONCRETE_DESIGN_CODES, relErr,
   type AnalysisResult, type BuildingParams, type DesignSummary, type Group, type LoadResult, type Model, type Op, type Status,
 } from '@udomstr/solver';
 import { fmt, ratioText } from '../lib/format';
@@ -86,7 +86,6 @@ export function MaterialsPanel({ params, set, model }: { params: BuildingParams;
   const q = useMemo(() => quantities(model), [model]);
   const V = sum(q.map((r) => r.V));
   const sw = model.meta?.seismicWeight ?? [];
-  const [code, setCode] = useState<'aci' | 'eit'>('eit');
   return (
     <>
       <div style={grid2}>
@@ -95,8 +94,6 @@ export function MaterialsPanel({ params, set, model }: { params: BuildingParams;
         <SelectField label="เหล็กยืน fy" value={params.fy} options={STEEL_GRADES} onChange={(v) => set('fy', v)} />
         <SelectField label="เหล็กปลอก fys" value={params.fys} options={STEEL_GRADES} onChange={(v) => set('fys', v)} />
       </div>
-      <Seg<'aci' | 'eit'> label="มาตรฐานออกแบบคอนกรีต" value={code} onChange={setCode} options={[{ v: 'eit', l: 'วสท. วิธีกำลัง' }, { v: 'aci', l: 'ACI 318-19' }]} />
-      <p className="dim" style={{ fontSize: 12.5, margin: 0 }}>ทั้งสองใช้ φ, Whitney stress block และสูตรแรงเฉือนชุดเดียวกัน · เหล็กรูปพรรณ AISC 360-22 (ASD/LRFD) และสะพาน AASHTO (LFD/LRFD) อยู่ในโหมดโครงสร้างทั่วไปและโหมดสะพาน</p>
       <div>
         <H3>ปริมาณคอนกรีตและน้ำหนัก</H3>
         <table className="table">
@@ -208,8 +205,8 @@ export function DesignPanel({ ds, names, onPick, onReport }: {
       detail: `${beam.b} × ${beam.h} mm · บน i ${beam.barsTopI.label} / j ${beam.barsTopJ.label} · ล่าง ${beam.barsBot.label} · ${beam.stirrup} @ ${beam.s} mm` })),
     column: ds.columns.map((column) => ({ ...column, title: memberNames.get(column.id) ?? column.id, members: [column.id],
       detail: `${column.b} × ${column.h} mm · ${column.bars.label} · ${column.tie} @ ${column.s} mm · ${column.governing}` })),
-    slab: ds.slabs.map((slab) => ({ ...slab, title: slab.id,
-      detail: `หนา ${fmt(slab.t * 1000, 0)} mm · ทางสั้น ${slab.short.bars} · ทางยาว ${slab.long.bars}` })),
+    slab: ds.slabs.map((slab) => ({ ...slab, title: slab.id, ratio: slab.oneWayShear && slab.oneWayShear.Vu / slab.oneWayShear.phiVc,
+      detail: `หนา ${fmt(slab.t * 1000, 0)} mm · ${slab.loadCombo ?? ''} ${fmt(slab.wu)} kN/m² · ${slab.short.bars}${slab.oneWayShear ? ` · Vu/φVc ${fmt(slab.oneWayShear.Vu, 1)}/${fmt(slab.oneWayShear.phiVc, 1)} kN/m` : ''}` })),
     footing: ds.footings.map((footing) => ({ ...footing, id: footing.node, title: footing.node,
       detail: `${fmt(footing.B)} × ${fmt(footing.B)} m · หนา ${fmt(footing.h)} m · ${footing.bars}` })),
     marks: ds.groups.flatMap((group) => {
@@ -224,6 +221,7 @@ export function DesignPanel({ ds, names, onPick, onReport }: {
   return <>
     <div className="design-review__overview">
       <h2>ผลตรวจออกแบบ</h2>
+      <p>{CONCRETE_DESIGN_CODES[ds.code]}</p>
       <div className="design-review__totals">
         {(Object.keys(designStatus) as Status[]).map((key) => <button className={`review-metric review-metric--${key}`} key={key} type="button"
           aria-pressed={status === key} onClick={() => setStatus(status === key ? 'all' : key)}>

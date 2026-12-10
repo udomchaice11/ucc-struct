@@ -1,4 +1,4 @@
-import { memberAxes, memberEnds } from './frame';
+import { memberAxes, memberEnds, type Vec3 } from './frame';
 import { rectSection, sectionName } from './generate';
 import { applyPtFrameLoads } from './ptLoads';
 import { validPtProfile } from './ptProfile';
@@ -165,26 +165,28 @@ export function splitMember(m: Model, memberId: string, fractions: number[]): st
   return pieces.map((x) => x.id);
 }
 
-/** Node at a point: an existing node, a new node splitting the member the point lies on, or a free new node. */
+/** Projection along the infinite line, provided the point is on that line. */
+function alongLine(a: Vec3, b: Vec3, point: Vec3): number | undefined {
+  const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2];
+  const lengthSquared = dx * dx + dy * dy + dz * dz;
+  if (lengthSquared < TOL * TOL) return;
+  const x = point[0] - a[0], y = point[1] - a[1], z = point[2] - a[2];
+  const t = (x * dx + y * dy + z * dz) / lengthSquared;
+  if (Math.hypot(x - t * dx, y - t * dy, z - t * dz) < TOL) return t;
+}
+
+const coords = (node: NodeDef): Vec3 => [node.x, node.y, node.z];
+
+/** Reuse a joint and split every member whose interior it touches. */
 function connectPoint(m: Model, x: number, y: number, z: number, hint: string): NodeDef {
-  const ex = nodeAt(m, x, y, z);
-  if (ex) return ex;
-  for (const q of m.members) {
-    const p1 = m.nodes.find((n) => n.id === q.i)!, p2 = m.nodes.find((n) => n.id === q.j)!;
-    const d = [p2.x - p1.x, p2.y - p1.y, p2.z - p1.z];
-    const L2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
-    if (L2 < TOL) continue;
-    const t = ((x - p1.x) * d[0] + (y - p1.y) * d[1] + (z - p1.z) * d[2]) / L2;
-    if (t <= 1e-6 || t >= 1 - 1e-6) continue;
-    const e = Math.hypot(p1.x + t * d[0] - x, p1.y + t * d[1] - y, p1.z + t * d[2] - z);
-    if (e < 1e-4) {
-      splitMember(m, q.id, [t]);
-      return nodeAt(m, x, y, z)!;
-    }
-  }
+  const nodes = new Map(m.nodes.map((node) => [node.id, node]));
   const n = ensureNode(m, x, y, z, hint);
+  for (const member of [...m.members]) {
+    const t = alongLine(coords(nodes.get(member.i)!), coords(nodes.get(member.j)!), [x, y, z]);
+    if (t != null && t > TOL && t < 1 - TOL) splitMember(m, member.id, [t]);
+  }
   const dia = (m.diaphragms ?? []).find((d) => d.nodes.some((id) => Math.abs((m.nodes.find((nd) => nd.id === id)?.z ?? NaN) - z) < TOL));
-  if (dia) dia.nodes.push(n.id);
+  if (dia && !dia.nodes.includes(n.id)) dia.nodes.push(n.id);
   return n;
 }
 
@@ -353,6 +355,13 @@ export function applyOps(base: Model, ops: Op[]): { model: Model; warnings: stri
         if (Math.hypot(x2 - x1, y2 - y1, z2 - z1) < 0.01) { warnings.push('วาดชิ้นส่วน: จุดเริ่มและจุดปลายซ้ำกัน'); break; }
         const lo = z1 <= z2 ? o.p1 : o.p2, hi = z1 <= z2 ? o.p2 : o.p1;
         const [pA, pB] = o.kind === 'column' ? [lo, hi] : [o.p1, o.p2];
+        const existingNodes = new Map(m.nodes.map((node) => [node.id, node]));
+        const overlap = m.members.find((member) => {
+          const i = alongLine(pA, pB, coords(existingNodes.get(member.i)!));
+          const j = alongLine(pA, pB, coords(existingNodes.get(member.j)!));
+          return i != null && j != null && Math.min(1, Math.max(i, j)) - Math.max(0, Math.min(i, j)) > TOL;
+        });
+        if (overlap) { warnings.push(`วาดชิ้นส่วน: แนวซ้อนกับ ${overlap.id}`); break; }
         const a = connectPoint(m, pA[0], pA[1], pA[2], `N${m.nodes.length + 1}`);
         const b = connectPoint(m, pB[0], pB[1], pB[2], `N${m.nodes.length + 1}`);
         if (m.members.some((q) => (q.i === a.id && q.j === b.id) || (q.i === b.id && q.j === a.id))) { warnings.push(`วาดชิ้นส่วน: มีชิ้นส่วนระหว่าง ${a.id} กับ ${b.id} แล้ว`); break; }
@@ -362,7 +371,11 @@ export function applyOps(base: Model, ops: Op[]): { model: Model; warnings: stri
         m.members.push({ id: newId, i: a.id, j: b.id, section: sec, material: mat, kind: o.kind });
         if (o.kind === 'beam' && Math.abs(a.z - b.z) < TOL) {
           // a beam drawn across other beams on the same level is connected to them where they cross
-          const cuts: number[] = [];
+          const cuts = [...new Set(m.members.flatMap((member) => [member.i, member.j]))].flatMap((id) => {
+            const node = existingNodes.get(id);
+            const t = node && alongLine(pA, pB, coords(node));
+            return t != null && t > TOL && t < 1 - TOL ? [t] : [];
+          });
           for (const q of [...m.members]) {
             if (q.id === newId || q.kind === 'column') continue;
             const c = m.nodes.find((n) => n.id === q.i)!, d = m.nodes.find((n) => n.id === q.j)!;
@@ -372,13 +385,13 @@ export function applyOps(base: Model, ops: Op[]): { model: Model; warnings: stri
             if (Math.abs(den) < 1e-9) continue;
             const t = ((c.x - a.x) * s2[1] - (c.y - a.y) * s2[0]) / den;
             const u = ((c.x - a.x) * r[1] - (c.y - a.y) * r[0]) / den;
-            if (t <= 1e-6 || t >= 1 - 1e-6 || u <= 1e-6 || u >= 1 - 1e-6) continue;
+            if (t <= TOL || t >= 1 - TOL || u <= TOL || u >= 1 - TOL) continue;
             splitMember(m, q.id, [u]);
             cuts.push(t);
           }
           if (cuts.length) splitMember(m, newId, cuts);
         }
-        const zBase = Math.min(...m.nodes.map((n) => n.z));
+        const zBase = m.meta?.stories?.[0]?.z ?? Math.min(...m.nodes.map((n) => n.z));
         for (const n of [a, b]) {
           const free = !m.supports.some((s) => s.node === n.id);
           if (free && o.kind === 'column' && Math.abs(n.z - zBase) < TOL) m.supports.push({ node: n.id, fix: [true, true, true, true, true, true] });
@@ -568,21 +581,24 @@ export function floorModel(full: Model, z: number): Model {
   const colNodes = new Set(full.members.filter((x) => x.kind === 'column').flatMap((c) => [c.i, c.j]).filter((id) => used.has(id)));
   const ids = new Set(beams.map((b) => b.id));
   const story = full.meta?.stories?.find((s) => Math.abs(s.z - z) < TOL)?.name ?? `z=${z}`;
-  const cases = full.cases.filter((c) => c.kind === 'dead' || c.kind === 'superdead' || c.kind === 'live');
+  const cases = full.cases.filter((c) => c.kind !== 'wind' && c.kind !== 'seismic');
   const caseIds = new Set(cases.map((c) => c.id));
+  const supports = new Map<string, Model['supports'][number]>();
+  for (const node of colNodes) supports.set(node, { node, fix: [true, true, true, false, false, true] });
+  for (const support of full.supports) if (used.has(support.node)) supports.set(support.node, support);
   return {
     ...full,
     name: `${full.name} · พื้นชั้น ${story}`,
     nodes: full.nodes.filter((n) => used.has(n.id)),
     members: beams,
-    supports: [...colNodes].map((node) => ({ node, fix: [true, true, true, false, false, true] })),
-    nodalLoads: [],
-    memberLoads: full.memberLoads.filter((l) => ids.has(l.member)),
+    supports: [...supports.values()],
+    nodalLoads: full.nodalLoads.filter((load) => used.has(load.node) && caseIds.has(load.case)),
+    memberLoads: full.memberLoads.filter((l) => ids.has(l.member) && caseIds.has(l.case)),
     diaphragms: [],
     cases,
     combos: full.combos.filter((c) => Object.keys(c.factors).every((k) => caseIds.has(k))),
     analysis: { dim: 'XY' },
-    meta: { ...full.meta, stories: full.meta?.stories?.filter((s) => Math.abs(s.z - z) < TOL) },
+    meta: { ...full.meta, slabs: full.meta?.slabs?.filter((slab) => Math.abs(slab.z - z) < TOL), stories: full.meta?.stories?.filter((s) => Math.abs(s.z - z) < TOL) },
   };
 }
 

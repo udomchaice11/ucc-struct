@@ -1,7 +1,7 @@
 import { Fragment } from 'react';
 import { Printer, X } from 'lucide-react';
 import {
-  flexureAs, memberLength, phiMn,
+  CONCRETE_DESIGN_CODES, flexureAs, memberLength, phiMn,
   type AnalysisResult, type BeamDesign, type BuildingParams, type ColumnDesign, type DesignSummary, type FootingDesign, type LoadResult, type Model, type Op, type Status,
 } from '@udomstr/solver';
 import { fmt, ratioText } from '../lib/format';
@@ -148,7 +148,7 @@ export default function Report({ model, params, a, ds, ops, warnings, engineer, 
             <tr><th>วันที่</th><td>{date}</td></tr>
             <tr><th>ระบบโครงสร้าง</th><td>โครงข้อแข็ง คสล. {params.storyHeights.length} ชั้น {params.diaphragm ? '· พื้นเป็น rigid diaphragm' : ''}</td></tr>
             <tr><th>วิธีวิเคราะห์</th><td>Direct stiffness {model.analysis?.dim === 'XY' ? 'พื้น 2D (XY)' : 'โครง 3D'} · Skyline LDLᵀ · {a.stats.equations} สมการ</td></tr>
-            <tr><th>วิธีออกแบบ</th><td>วิธีกำลัง ตาม ACI 318 ซึ่งเป็นพื้นฐานเดียวกับมาตรฐาน วสท. วิธีกำลัง</td></tr>
+            <tr><th>มาตรฐานออกแบบที่เลือก</th><td>{CONCRETE_DESIGN_CODES[ds.code]} · ตรวจเบื้องต้นตามขอบเขตของโปรแกรม</td></tr>
             <tr><th>หน่วย</th><td>kN, m, kN·m · หน้าตัดและเหล็กเสริม mm</td></tr>
           </tbody>
         </table>
@@ -305,9 +305,14 @@ export default function Report({ model, params, a, ds, ops, warnings, engineer, 
           <>
             <h2>7. ออกแบบพื้น</h2>
             <table>
-              <thead><tr><th>แผง</th><th>ชนิด</th><th className="r">lx×ly (m)</th><th className="r">t / tmin (cm)</th><th className="r">wu</th><th>ทางสั้น ล่าง / บน</th><th>ทางยาว ล่าง / บน</th><th>สถานะ</th></tr></thead>
-              <tbody>{ds.slabs.map((s) => <tr key={s.id}><td>{s.id}</td><td>{SLAB_TH[s.type]}</td><td className="r">{fmt(s.lx, 2)}×{fmt(s.ly, 2)}</td><td className="r">{fmt(s.t * 100, 0)} / {fmt(s.tmin * 100, 1)}</td><td className="r">{fmt(s.wu, 2)}</td><td>{s.short.bars} / {s.short.barsNeg}</td><td>{s.long.bars} / {s.long.barsNeg}</td><td className={ST[s.status][1]}>{ST[s.status][0]}</td></tr>)}</tbody>
+              <thead><tr><th>แผง</th><th>ชนิด</th><th className="r">lx×ly (m)</th><th className="r">t / tmin (cm)</th><th className="r">wu (kN/m²)</th><th>ทางสั้น ล่าง / บน</th><th>ทางยาว ล่าง / บน</th><th>สถานะ</th></tr></thead>
+              <tbody>{ds.slabs.map((s) => <tr key={s.id}><td>{s.id}</td><td>{SLAB_TH[s.type]}</td><td className="r">{fmt(s.lx, 2)}×{fmt(s.ly, 2)}</td><td className="r">{fmt(s.t * 100, 0)} / {fmt(s.tmin * 100, 1)}</td><td className="r">{fmt(s.wu, 2)} {s.loadCombo && <small>({s.loadCombo})</small>}</td><td>{s.short.bars} / {s.short.barsNeg}</td><td>{s.long.bars} / {s.long.barsNeg}</td><td className={ST[s.status][1]}>{ST[s.status][0]}</td></tr>)}</tbody>
             </table>
+            {ds.slabs.some((slab) => slab.oneWayShear) && <>
+              <h3>แรงเฉือนประมาณของแถบพื้นกว้าง 1 ม.</h3>
+              <table><thead><tr><th>แผง</th><th>Vu (kN/m)</th><th>φVc (kN/m)</th></tr></thead>
+                <tbody>{ds.slabs.flatMap((slab) => slab.oneWayShear ? [<tr key={slab.id}><td>{slab.id}</td><td>{fmt(slab.oneWayShear.Vu)}</td><td>{fmt(slab.oneWayShear.phiVc)}</td></tr>] : [])}</tbody></table>
+            </>}
             <p style={{ color: '#5a6b80' }}>{[...new Set(ds.slabs.map((slab) => slab.notes[0]))].join(' · ')}</p>
           </>
         )}

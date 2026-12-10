@@ -202,7 +202,7 @@ export function rcmOrder(n: number, edges: (add: (a: number, b: number) => void)
   return order.reverse();
 }
 
-export function analyze(model: Model): AnalysisResult {
+export function analyze(model: Model, progress?: (message: string) => void): AnalysisResult {
   if (model.meta?.lateral?.seismicInputError) throw new ModelError(model.meta.lateral.seismicInputError);
   const t0 = now();
   const warnings: string[] = [];
@@ -216,6 +216,7 @@ export function analyze(model: Model): AnalysisResult {
   const nn = model.nodes.length;
   const ndof = nn * 6;
   if (model.members.length === 0) throw new ModelError('ยังไม่มีชิ้นส่วนในโมเดล');
+  progress?.(`เตรียมแบบจำลอง ${model.analysis?.dim ?? '3D'} · ${nn} จุดต่อ · ${model.members.length} ชิ้นส่วน`);
 
   const connected = new Uint8Array(nn);
   const axes = new Map<string, { L: number; R: Float64Array }>();
@@ -318,6 +319,7 @@ export function analyze(model: Model): AnalysisResult {
     for (const q of di.eq) top[q] = Math.min(top[q], mn);
   }
   const K = new Skyline(top);
+  progress?.(`ประกอบเมทริกซ์ความแข็ง K · ${neq} สมการ`);
   for (const e of elems) {
     for (let a = 0; a < 12; a++) {
       const ma = map[e.dofs[a]];
@@ -340,6 +342,7 @@ export function analyze(model: Model): AnalysisResult {
     }
   }
   if (zeroEq.size) warnings.push(`ล็อก ${zeroEq.size} องศาอิสระที่ไม่มีความแข็ง (เช่น จุดต่อที่ปลดโมเมนต์ทุกชิ้นส่วน)`);
+  progress?.(`แยกตัวประกอบเมทริกซ์ K · ${K.size.toLocaleString('en-US')} ตำแหน่งใน Skyline`);
   try {
     K.factor();
   } catch (err) {
@@ -429,12 +432,17 @@ export function analyze(model: Model): AnalysisResult {
 
   const caseIds = new Set(model.cases.map((c) => c.id));
   const cases: Record<string, LoadResult> = {};
-  for (const c of model.cases) cases[c.id] = solveCase(c.id, c.name, c.selfWeight ?? 0);
+  for (const c of model.cases) {
+    progress?.(`แก้ K·u = F และหาแรงภายใน/แรงปฏิกิริยา · Load Case ${c.id}`);
+    cases[c.id] = solveCase(c.id, c.name, c.selfWeight ?? 0);
+  }
   const combos: Record<string, LoadResult> = {};
   for (const cb of model.combos) {
+    if (!Object.keys(cb.factors).length) throw new ModelError(`combo ${cb.name}: ต้องมี Load Case อย่างน้อยหนึ่งรายการ`);
     for (const k of Object.keys(cb.factors)) if (!caseIds.has(k)) throw new ModelError(`combo ${cb.name}: ไม่พบ load case ${k}`);
     combos[cb.id] = combine(cb.id, cb.name, Object.entries(cb.factors).map(([k, f]) => [cases[k], f]));
   }
+  if (model.combos.length) progress?.(`รวมผลเชิงเส้น ${model.combos.length} Load Combinations`);
   return { cases, combos, stats: { nodes: nn, members: elems.length, dof: ndof, equations: neq, profile: K.size, ms: now() - t0, warnings } };
 }
 

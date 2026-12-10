@@ -31,14 +31,15 @@ function Table({ title, rows, setRows, value }: { title: string; rows: Row[]; se
 }
 
 /** Define › Grid & Stories: free grid ordinates and names, story heights and names (like ETABS "Edit Stories and Grid Data"). */
-export function GridStoryForm({ model, onApply, onClose }: { model: Model; onApply: (p: Partial<BuildingParams>) => void; onClose: () => void }) {
+export function GridStoryForm({ model, manual, onApply, onClose }: { model: Model; manual: boolean; onApply: (p: Partial<BuildingParams>) => void; onClose: () => void }) {
   const gx = model.meta?.gridX ?? [], gy = model.meta?.gridY ?? [], st = model.meta?.stories ?? [];
-  const [xs, setXs] = useState<Row[]>(gx.map((g) => ({ label: g.label, v: String(g.x) })));
-  const [ys, setYs] = useState<Row[]>(gy.map((g) => ({ label: g.label, v: String(g.y) })));
-  const [hs, setHs] = useState<Row[]>(st.slice(1).map((s, k) => ({ label: s.name, v: String(Math.round((s.z - st[k].z) * 1000) / 1000) })).reverse());
+  const [xs, setXs] = useState<Row[]>(gx.length ? gx.map((g) => ({ label: g.label, v: String(g.x) })) : [{ label: 'A', v: '0' }, { label: 'B', v: '6' }]);
+  const [ys, setYs] = useState<Row[]>(gy.length ? gy.map((g) => ({ label: g.label, v: String(g.y) })) : [{ label: '1', v: '0' }, { label: '2', v: '5' }]);
+  const [hs, setHs] = useState<Row[]>(st.length > 1 ? st.slice(1).map((s, k) => ({ label: s.name, v: String(Math.round((s.z - st[k].z) * 1000) / 1000) })).reverse() : [{ label: '1F', v: '3.5' }]);
   const [base, setBase] = useState(st[0]?.name ?? 'Base');
   const [err, setErr] = useState('');
   const apply = () => {
+    if (xs.length < 2 || ys.length < 2 || hs.length < 1) return setErr('กำหนดกริดอย่างน้อย 2 แนวต่อแกน และอย่างน้อย 1 ชั้น');
     if ([...xs, ...ys, ...hs].some((r) => !r.v.trim() || !Number.isFinite(Number(r.v)))) return setErr('กรุณากรอกพิกัดและความสูงเป็นตัวเลข');
     const numeric = (rows: Row[]) => rows.map((r) => ({ ...r, v: Number(r.v) }));
     const sx = numeric(xs).sort((a, b) => a.v - b.v), sy = numeric(ys).sort((a, b) => a.v - b.v);
@@ -46,7 +47,7 @@ export function GridStoryForm({ model, onApply, onClose }: { model: Model; onApp
     const xSp = spans(sx), ySp = spans(sy), up = numeric(hs).reverse();
     if (xSp.some((v) => v <= 0) || ySp.some((v) => v <= 0)) return setErr('พิกัดกริดซ้ำกัน ระยะระหว่างกริดต้องมากกว่า 0');
     if (up.some((r) => r.v <= 0)) return setErr('ความสูงชั้นต้องมากกว่า 0');
-    if (sx.length * sy.length * (up.length + 1) > MAX_NODES) return setErr(`จำนวนจุดต่อจากกริดเกิน ${MAX_NODES.toLocaleString()} จุด`);
+    if (!manual && sx.length * sy.length * (up.length + 1) > MAX_NODES) return setErr(`จำนวนจุดต่อจากกริดเกิน ${MAX_NODES.toLocaleString()} จุด`);
     onApply({ gridOrigin: { x: sx[0].v, y: sy[0].v }, xSpans: xSp, ySpans: ySp, storyHeights: up.map((r) => r.v), xLabels: sx.map((r) => r.label), yLabels: sy.map((r) => r.label), storyNames: [base, ...up.map((r) => r.label)] });
     onClose();
   };
@@ -55,7 +56,7 @@ export function GridStoryForm({ model, onApply, onClose }: { model: Model; onApp
   return (
     <FloatWin title="Grid & Stories · กริดและชั้น" onClose={onClose} width={640} x={90} y={110}
       footer={<><button className="btn" onClick={onClose}>ยกเลิก</button><button className="btn btn-primary" onClick={apply}>ใช้กับโมเดล</button></>}>
-      <p className="dim" style={{ margin: 0, fontSize: 12.5 }}>ใส่พิกัดกริดอิสระ (ไม่ต้องเท่ากัน) และชื่อเองได้ · ชั้นเรียงจากบนลงล่างแบบ ETABS · หลังแก้กริดให้ตรวจชิ้นส่วนที่วาดเพิ่มและรายการแก้ไขเดิมอีกครั้ง</p>
+      <p className="dim" style={{ margin: 0, fontSize: 12.5 }}>กำหนดชื่อและพิกัดแต่ละกริดได้อิสระ ชั้นเรียงจากบนลงล่าง ชิ้นส่วนที่วาดมือยึดพิกัดเดิมเมื่อปรับกริด</p>
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1.2fr', gap: 14 }}>
         <Table title="กริดแนว X" rows={xs} setRows={setXs} value="x" />
         <Table title="กริดแนว Y" rows={ys} setRows={setYs} value="y" />

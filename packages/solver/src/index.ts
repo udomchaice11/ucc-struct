@@ -4,13 +4,13 @@ export { validPtProfile } from './ptProfile';
 export * from './types';
 export { analyze, combine, ModelError } from './analyze';
 export { memberStations, memberExtreme, memberStress, type Stations, type ForceKey } from './diagram';
-export { generateBuilding, defaultBuilding, normalizeParams, rectSection, sectionName, type BuildingParams, type SlabType } from './generate';
+export { generateBuilding, defaultBuilding, emptyBuilding, normalizeParams, rectSection, sectionName, type BuildingParams, type SlabType } from './generate';
 export { applyOps, autoGroups, floorModel, splitMember, memberLength, stairLoads, type Op, type ReleaseDof } from './ops';
 export {
-  designAll, designBeam, designColumn, designSlab, designFooting, flexureAs, phiMn, interaction, mCapacity, chooseBars, beta1,
+  designAll, designBeam, designColumn, designSlab, designFooting, flexureAs, phiMn, interaction, mCapacity, chooseBars, beta1, CONCRETE_DESIGN_CODES,
   designBeamSection, designColumnSection, designFootingSection, beamDemands, columnDemands,
   type DesignSummary, type BeamDesign, type ColumnDesign, type SlabDesign, type FootingDesign, type Bars, type Status, type PMPoint,
-  type BeamInput, type ColumnInput, type ColumnDemand, type DesignGroupResult,
+  type BeamInput, type ColumnInput, type ColumnDemand, type DesignGroupResult, type ConcreteDesignCode,
 } from './design';
 export { benchmarks, relErr, type Benchmark, type BenchItem } from './benchmarks';
 export { Skyline, SingularError } from './skyline';
@@ -19,7 +19,7 @@ export * as io from './io';
 export { designPrecastWall, cutPanels, defaultPrecastWall, designStair, defaultStair, type PrecastWallInput, type PrecastWallResult, type PanelResult, type Opening, type StairInput, type StairResult } from './precast';
 export * from './thai';
 export * from './seismicRegulation';
-export { findBay, panelEdgeLoads, type Bay } from './slabs';
+export { findBay, panelEdgeLoads, slabLoadForCase, unsupportedSlabEdges, type Bay } from './slabs';
 export { rcmOrder } from './analyze';
 export { designPileCap, designMat, pileLayout, defaultPileCap, defaultMat, type PileCapInput, type PileCapResult, type MatInput, type MatResult, type MatColumn } from './foundations';
 export { crossCheck, equilibriumChecks, memberHandCheck, tributaryChecks, appliedTotals, type CheckRow } from './crosscheck';

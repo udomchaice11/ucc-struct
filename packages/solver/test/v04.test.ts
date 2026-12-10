@@ -1,10 +1,53 @@
 import { describe, expect, it } from 'vitest';
 import {
-  analyze, foundationLoads, designSlab, validPtProfile, applyOps, defaultBuilding, generateBuilding, findBay, thaiSeismic, dpt1311Pressure, ministerialWind, seismicRegulation,
+  analyze, foundationLoads, designSlab, validPtProfile, applyOps, defaultBuilding, emptyBuilding, floorModel, generateBuilding, findBay, thaiSeismic, dpt1311Pressure, ministerialWind, seismicRegulation,
   designPileCap, defaultPileCap, designMat, defaultMat, equilibriumChecks, memberHandCheck, tributaryChecks, appliedTotals, rcmOrder,
 } from '../src';
+import type { Op } from '../src';
 
 const small = () => generateBuilding({ ...defaultBuilding, xSpans: [6, 6], ySpans: [5], storyHeights: [3.5, 3.5] });
+
+describe('Manual building from a blank grid', () => {
+  it('adds only drawn geometry and connects a beam to a column head between its endpoints', () => {
+    const base = generateBuilding({ ...emptyBuilding, xSpans: [3, 3], ySpans: [5], storyHeights: [3.5], gridOrigin: { x: 10, y: -5 } });
+    expect(base.meta?.gridX?.map((line) => line.x)).toEqual([10, 13, 16]);
+    expect(base.meta?.stories?.map((story) => story.z)).toEqual([0, 3.5]);
+    expect([base.nodes, base.members, base.supports, base.memberLoads, base.meta?.slabs]).toEqual([[], [], [], [], []]);
+    const column: Op = { op: 'addMember', kind: 'column', p1: [13, -5, 0], p2: [13, -5, 3.5], size: [0.4, 0.4] };
+    const beam: Op = { op: 'addMember', kind: 'beam', p1: [10, -5, 3.5], p2: [16, -5, 3.5], size: [0.3, 0.6] };
+    const { model } = applyOps(base, [column, beam]);
+    expect(model.members).toHaveLength(3);
+    const columnHead = model.members.find((member) => member.kind === 'column')?.j;
+    expect(model.members.filter((member) => member.kind === 'beam').every((member) => member.i === columnHead || member.j === columnHead)).toBe(true);
+    expect(applyOps(base, [column, beam, beam]).model.members).toHaveLength(3);
+    const log: string[] = [];
+    expect(Object.keys(analyze(model, (message) => log.push(message)).cases)).toEqual(['DL', 'SDL', 'LL']);
+    expect(log.some((message) => message.includes('Load Case LL'))).toBe(true);
+  });
+
+  it('retains manual XY supports and uses per-panel loads and the selected design code', () => {
+    const base = generateBuilding({ ...emptyBuilding, xSpans: [4], ySpans: [4], storyHeights: [3.5] });
+    const corners = [[0, 0, 3.5], [4, 0, 3.5], [4, 4, 3.5], [0, 4, 3.5]] as [number, number, number][];
+    const beams: Op[] = corners.map((point, index) => ({ op: 'addMember', kind: 'beam', p1: point, p2: corners[(index + 1) % 4], size: [0.3, 0.55] }));
+    const bay = { x0: 0, x1: 4, y0: 0, y1: 4, z: 3.5 };
+    const drawing: Op[] = [...beams, { op: 'slab', id: 'S1', ...bay, type: 'one-way-x', t: 0.14, sdl: 0, ll: 0 }];
+    const draft = applyOps(base, drawing).model;
+    const { model } = applyOps(base, [...drawing,
+      { op: 'support', nodes: draft.nodes.map((node) => node.id), fix: [true, true, true, false, false, true] },
+      { op: 'assignFrameLoad', member: draft.members[0].id, case: 'LL', w: -4 },
+      { op: 'assignSlabLoad', slab: 'S1', case: 'LL', q: 2 },
+    ]);
+    const floor = floorModel(model, 3.5);
+    expect(floor.supports).toHaveLength(4);
+    const reactions = Object.values(analyze(floor).cases.LL.reactions);
+    expect(reactions.reduce((sum, value) => sum + value[2], 0)).toBeCloseTo(4 * 4 + 4 * 4 * 2, 6);
+    const panel = model.meta!.slabs![0];
+    const eit = designSlab(floor, panel, 'eit'), aci = designSlab(floor, panel, 'aci');
+    expect(aci.loadCombo).toBe('U2');
+    expect(aci.wu).toBeCloseTo(1.2 * 0.14 * 24 + 1.6 * 2, 8);
+    expect(aci.oneWayShear?.phiVc).not.toBe(eit.oneWayShear?.phiVc);
+  });
+});
 
 describe('Thai loads', () => {
   it('matches wind provenance to the X-direction nodal load assembled for each level', () => {

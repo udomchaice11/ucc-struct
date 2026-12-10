@@ -1,11 +1,14 @@
 import { dpt1311Pressure, ministerialWind, thaiSeismic, type BangkokBasinZone, type SeismicDamping, type SeismicSystem, type SiteClass, type Terrain, type WindZone } from './thai';
 import type { SeismicRegulationInput } from './seismicRegulation';
+import type { ConcreteDesignCode } from './design';
 import type { Combo, Diaphragm, LoadCase, MemberDef, MemberLoad, Model, NodalLoad, NodeDef, Section, SlabPanel, SupportDef } from './types';
 
 export type SlabType = 'two-way' | 'one-way-x' | 'one-way-y' | 'plank' | 'post-tensioned';
 
 export interface BuildingParams {
   name: string;
+  modelSource?: 'manual';
+  designCode?: ConcreteDesignCode;
   /** Bay widths along X, m */
   xSpans: number[];
   /** Bay widths along Y, m */
@@ -77,6 +80,13 @@ export const defaultBuilding: BuildingParams = {
   qa: 150,
 };
 
+export const emptyBuilding: BuildingParams = {
+  ...defaultBuilding,
+  name: 'อาคารใหม่', modelSource: 'manual', xSpans: [], ySpans: [], storyHeights: [],
+  sdl: 0, ll: 0, roofLl: 0, diaphragm: false,
+  wall: { load: 0, where: 'none' }, wind: { method: 'none', px: 0, py: 0 }, seismic: { cs: 0, k: 1, method: 'cs' },
+};
+
 /** Fills in fields missing from older saved projects. */
 export function normalizeParams(p: Partial<BuildingParams> & Record<string, unknown>): BuildingParams {
   const d = defaultBuilding;
@@ -120,6 +130,46 @@ function trapezoid(caseId: string, member: string, L: number, r: number, q: numb
   return out;
 }
 
+function buildingCombos(preset: BuildingParams['combos'], lat: string[]): Combo[] {
+  const D = { DL: 1, SDL: 1 };
+  const scale = (o: Record<string, number>, f: number) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, v * f]));
+  const lateral = (id: string, f: number) => (f > 0 ? `+ ${f.toFixed(1)}${id}` : `− ${Math.abs(f).toFixed(1)}${id}`);
+  let combos: Combo[];
+  let n = 3;
+  if (preset === 'thai2566') {
+    combos = [
+      { id: 'U1', name: '1.4D + 1.7L', factors: { ...scale(D, 1.4), LL: 1.7 }, kind: 'strength' },
+      { id: 'U2', name: '1.4D', factors: scale(D, 1.4), kind: 'strength' },
+    ];
+    for (const L of lat) {
+      const f = L.startsWith('W') ? 1.6 : 1.0;
+      for (const s of [1, -1]) {
+        combos.push({ id: `U${n++}`, name: `0.75(1.4D + 1.7L) ${lateral(L, s * f)}`, factors: { ...scale(D, 1.05), LL: 1.275, [L]: s * f }, kind: 'strength' });
+        combos.push({ id: `U${n++}`, name: `0.9D ${lateral(L, s * f)}`, factors: { ...scale(D, 0.9), [L]: s * f }, kind: 'strength' });
+      }
+    }
+  } else {
+    combos = [
+      { id: 'U1', name: '1.4D', factors: scale(D, 1.4), kind: 'strength' },
+      { id: 'U2', name: '1.2D + 1.6L', factors: { ...scale(D, 1.2), LL: 1.6 }, kind: 'strength' },
+    ];
+    for (const L of lat) {
+      for (const s of [1, -1]) {
+        combos.push({ id: `U${n++}`, name: `1.2D + 1.0L ${lateral(L, s)}`, factors: { ...scale(D, 1.2), LL: 1.0, [L]: s }, kind: 'strength' });
+        combos.push({ id: `U${n++}`, name: `0.9D ${lateral(L, s)}`, factors: { ...scale(D, 0.9), [L]: s }, kind: 'strength' });
+      }
+    }
+  }
+  combos.push({ id: 'S1', name: 'D + L (ใช้งาน)', factors: { ...D, LL: 1 }, kind: 'service' });
+  return combos;
+}
+
+const gravityCases = (): LoadCase[] => [
+  { id: 'DL', name: 'น้ำหนักตัวเองและพื้น (DL)', kind: 'dead', selfWeight: 1 },
+  { id: 'SDL', name: 'น้ำหนักบรรทุกคงที่เพิ่ม + ผนัง (SDL)', kind: 'superdead' },
+  { id: 'LL', name: 'น้ำหนักจร (LL)', kind: 'live' },
+];
+
 export function generateBuilding(raw: BuildingParams): Model {
   const p = normalizeParams(raw as BuildingParams & Record<string, unknown>);
   const xs = [0];
@@ -137,7 +187,7 @@ export function generateBuilding(raw: BuildingParams): Model {
     return out;
   };
   const usedS = new Set<string>(), usedX = new Set<string>(), usedY = new Set<string>();
-  const sNames = Array.from({ length: nStory + 1 }, (_, k) => pick(p.storyNames, k, k === 0 ? 'Base' : k === nStory ? 'Roof' : `${k + 1}F`, usedS));
+  const sNames = Array.from({ length: nStory + 1 }, (_, k) => pick(p.storyNames, k, k === 0 ? 'Base' : p.modelSource === 'manual' ? `${k}F` : k === nStory ? 'Roof' : `${k + 1}F`, usedS));
   const storyName = (k: number) => sNames[k];
   const gx = xs.map((x, i) => ({ label: pick(p.xLabels, i, LETTERS[i] ?? `X${i + 1}`, usedX), x }));
   const gy = ys.map((y, i) => ({ label: pick(p.yLabels, i, String(i + 1), usedY), y }));
@@ -145,12 +195,26 @@ export function generateBuilding(raw: BuildingParams): Model {
 
   const nodes: NodeDef[] = [];
   const nid = (i: number, j: number, k: number) => `${gx[i].label}${gy[j].label}-${storyName(k)}`;
-  zs.forEach((z, k) => xs.forEach((x, i) => ys.forEach((y, j) => nodes.push({ id: nid(i, j, k), x, y, z }))));
 
   const Ec = 4700 * Math.sqrt(p.fc) * 1000; // kPa
   const materials = [{ id: 'C', name: `คอนกรีต f'c ${p.fc} MPa`, E: Ec, G: Ec / (2 * (1 + 0.2)), gamma: 24, fc: p.fc, fy: p.fy, fys: p.fys }];
   const colSec = rectSection('COL', sectionName('C', p.column.b, p.column.h), p.column.b, p.column.h);
   const beamSec = rectSection('BEAM', sectionName('B', p.beam.b, p.beam.h), p.beam.b, p.beam.h);
+
+  if (p.modelSource === 'manual') {
+    const origin = p.gridOrigin ?? { x: 0, y: 0 };
+    return {
+      version: 1, name: p.name, units: 'kN-m', nodes, members: [], materials, sections: [colSec, beamSec], supports: [],
+      cases: gravityCases(), nodalLoads: [], memberLoads: [], combos: buildingCombos(p.combos, []), analysis: { dim: '3D' },
+      meta: {
+        mode: 'building', qa: p.qa, slabs: [],
+        gridX: p.xSpans.length || p.xLabels?.length ? gx.map((grid) => ({ ...grid, x: grid.x + origin.x })) : [],
+        gridY: p.ySpans.length || p.yLabels?.length ? gy.map((grid) => ({ ...grid, y: grid.y + origin.y })) : [],
+        stories: zs.map((z, k) => ({ name: storyName(k), z })),
+      },
+    };
+  }
+  zs.forEach((z, k) => xs.forEach((x, i) => ys.forEach((y, j) => nodes.push({ id: nid(i, j, k), x, y, z }))));
 
   const bx = (i: number, j: number, k: number) => `B-${gx[i].label}${gx[i + 1].label}/${gy[j].label}-${storyName(k)}`;
   const by = (i: number, j: number, k: number) => `B-${gx[i].label}/${gy[j].label}${gy[j + 1].label}-${storyName(k)}`;
@@ -180,11 +244,7 @@ export function generateBuilding(raw: BuildingParams): Model {
   const Cs = seis?.Cs ?? seismic.cs;
   const kExp = seis ? seis.k : p.seismic.k;
   const hasSeis = Cs > 0;
-  const cases: LoadCase[] = [
-    { id: 'DL', name: 'น้ำหนักตัวเองและพื้น (DL)', kind: 'dead', selfWeight: 1 },
-    { id: 'SDL', name: 'น้ำหนักบรรทุกคงที่เพิ่ม + ผนัง (SDL)', kind: 'superdead' },
-    { id: 'LL', name: 'น้ำหนักจร (LL)', kind: 'live' },
-  ];
+  const cases = gravityCases();
   if (hasWind) cases.push({ id: 'WX', name: 'แรงลมทิศ X (WX)', kind: 'wind' }, { id: 'WY', name: 'แรงลมทิศ Y (WY)', kind: 'wind' });
   if (hasSeis) cases.push({ id: 'EX', name: 'แรงแผ่นดินไหวทิศ X (EX)', kind: 'seismic' }, { id: 'EY', name: 'แรงแผ่นดินไหวทิศ Y (EY)', kind: 'seismic' });
 
@@ -318,37 +378,8 @@ export function generateBuilding(raw: BuildingParams): Model {
   const diaphragms: Diaphragm[] = [];
   if (p.diaphragm) for (let k = 1; k <= nStory; k++) diaphragms.push({ id: `D-${storyName(k)}`, nodes: levelNodes(k) });
 
-  const D = { DL: 1, SDL: 1 };
-  const scale = (o: Record<string, number>, f: number) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, v * f]));
-  const lateral = (id: string, f: number) => (f > 0 ? `+ ${f.toFixed(1)}${id}` : `− ${Math.abs(f).toFixed(1)}${id}`);
   const lat = [...(hasWind ? ['WX', 'WY'] : []), ...(hasSeis ? ['EX', 'EY'] : [])];
-  let combos: Combo[];
-  let n = 3;
-  if (p.combos === 'thai2566') {
-    combos = [
-      { id: 'U1', name: '1.4D + 1.7L', factors: { ...scale(D, 1.4), LL: 1.7 }, kind: 'strength' },
-      { id: 'U2', name: '1.4D', factors: scale(D, 1.4), kind: 'strength' },
-    ];
-    for (const L of lat) {
-      const f = L.startsWith('W') ? 1.6 : 1.0;
-      for (const s of [1, -1]) {
-        combos.push({ id: `U${n++}`, name: `0.75(1.4D + 1.7L) ${lateral(L, s * f)}`, factors: { ...scale(D, 1.05), LL: 1.275, [L]: s * f }, kind: 'strength' });
-        combos.push({ id: `U${n++}`, name: `0.9D ${lateral(L, s * f)}`, factors: { ...scale(D, 0.9), [L]: s * f }, kind: 'strength' });
-      }
-    }
-  } else {
-    combos = [
-      { id: 'U1', name: '1.4D', factors: scale(D, 1.4), kind: 'strength' },
-      { id: 'U2', name: '1.2D + 1.6L', factors: { ...scale(D, 1.2), LL: 1.6 }, kind: 'strength' },
-    ];
-    for (const L of lat) {
-      for (const s of [1, -1]) {
-        combos.push({ id: `U${n++}`, name: `1.2D + 1.0L ${lateral(L, s)}`, factors: { ...scale(D, 1.2), LL: 1.0, [L]: s }, kind: 'strength' });
-        combos.push({ id: `U${n++}`, name: `0.9D ${lateral(L, s)}`, factors: { ...scale(D, 0.9), [L]: s }, kind: 'strength' });
-      }
-    }
-  }
-  combos.push({ id: 'S1', name: 'D + L (ใช้งาน)', factors: { ...D, LL: 1 }, kind: 'service' });
+  const combos = buildingCombos(p.combos, lat);
 
   const rise = p.gableRise ?? 0;
   if (Number.isFinite(rise) && rise > 0) {

@@ -50,6 +50,7 @@ export interface ViewportProps {
   /** Pointer mode: pick members, or pick points to draw */
   mode?: 'select' | 'draw';
   onPoint?: (p: [number, number, number]) => void;
+  onBeamDrag?: (start: [number, number, number], end: [number, number, number]) => void;
   /** First point of a member being drawn */
   drawStart?: [number, number, number] | null;
   onHover?: (p: [number, number, number] | null) => void;
@@ -131,6 +132,7 @@ class Ctl {
   nodesById = new Map<string, Model['nodes'][number]>();
   lastSig: unknown[] | null = null;
   down: { x: number; y: number } | null = null;
+  rubberBand = document.createElement('div');
   ro: ResizeObserver;
   theme: 'light' | 'dark' = 'light';
   userMoved = false;
@@ -144,6 +146,9 @@ class Ctl {
     this.renderer.domElement.style.display = 'block';
     this.labels.className = 'viewport-labels';
     host.appendChild(this.labels);
+    this.rubberBand.className = 'beam-rubber-band';
+    this.rubberBand.hidden = true;
+    host.appendChild(this.rubberBand);
     document.fonts.addEventListener('loadingdone', this.labelFontChanged);
     this.camera.up.set(0, 0, 1);
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
@@ -169,6 +174,7 @@ class Ctl {
     el.addEventListener('pointerup', this.onUp);
     el.addEventListener('pointermove', this.onMove);
     el.addEventListener('pointerleave', () => this.props?.onHover?.(null));
+    el.addEventListener('pointercancel', () => { this.down = null; this.rubberBand.hidden = true; });
     const loop = () => {
       this.raf = requestAnimationFrame(loop);
       this.controls.update();
@@ -193,7 +199,11 @@ class Ctl {
     this.gizmoCam.up.set(0, 0, 1);
   }
 
-  onDown = (e: PointerEvent) => { this.down = { x: e.clientX, y: e.clientY }; };
+  onDown = (e: PointerEvent) => {
+    if (e.button !== 0) return;
+    this.down = { x: e.clientX, y: e.clientY };
+    if (this.props?.onBeamDrag) this.renderer.domElement.setPointerCapture(e.pointerId);
+  };
 
   /** In a plan window only the members on that level are drawn and pickable. */
   visible(m: Model['members'][number]): boolean {
@@ -232,6 +242,16 @@ class Ctl {
   }
 
   onMove = (e: PointerEvent) => {
+    if (this.down && this.props?.onBeamDrag && (e.buttons & 1)) {
+      const rect = this.renderer.domElement.getBoundingClientRect();
+      const dx = e.clientX - this.down.x, dy = e.clientY - this.down.y;
+      this.rubberBand.style.left = `${this.down.x - rect.left}px`;
+      this.rubberBand.style.top = `${this.down.y - rect.top}px`;
+      this.rubberBand.style.width = `${Math.hypot(dx, dy)}px`;
+      this.rubberBand.style.transform = `rotate(${Math.atan2(dy, dx)}rad)`;
+      this.rubberBand.hidden = Math.hypot(dx, dy) <= 5;
+      return;
+    }
     if (!this.props?.onHover || this.props.hero || e.buttons) return;
     const now = performance.now();
     if (now - this.lastHover < 60) return;
@@ -241,9 +261,16 @@ class Ctl {
   lastHover = 0;
 
   onUp = (e: PointerEvent) => {
-    if (!this.down || this.props.hero) return;
-    const moved = Math.hypot(e.clientX - this.down.x, e.clientY - this.down.y);
+    if (!this.down || e.button !== 0 || this.props.hero) return;
+    const start = this.down;
+    const moved = Math.hypot(e.clientX - start.x, e.clientY - start.y);
     this.down = null;
+    this.rubberBand.hidden = true;
+    if (moved > 5 && this.props.onBeamDrag) {
+      const startPoint = this.pointAt(start.x, start.y), endPoint = this.pointAt(e.clientX, e.clientY);
+      if (startPoint && endPoint) this.props.onBeamDrag(startPoint, endPoint);
+      return;
+    }
     if (moved > 5) return;
     this.props.onActivate?.();
     if (this.props.mode === 'draw') {
@@ -333,7 +360,8 @@ class Ctl {
   }
 
   setView(v: ViewPreset) {
-    const c = this.center;
+    const c = this.center.clone();
+    if (this.props?.clipZ != null) c.z = this.props.clipZ;
     const p = this.camera.position;
     const flat = v !== '3d';
     this.camera.fov = flat ? 5 : 34;
@@ -353,6 +381,8 @@ class Ctl {
     this.props = props;
     if (props.labelDensity !== prev?.labelDensity || props.opts?.axes !== prev?.opts?.axes) this.labelsDirty = true;
     this.controls.enableRotate = props.clipZ == null;
+    this.controls.mouseButtons.LEFT = props.onBeamDrag ? undefined : THREE.MOUSE.ROTATE;
+    if (!props.onBeamDrag) this.rubberBand.hidden = true;
     const theme = props.theme ?? 'light';
     if (theme !== this.theme || !prev) {
       this.theme = theme;
@@ -364,7 +394,8 @@ class Ctl {
     const { model, result } = props;
     const opts = props.opts ?? defaultViewOpts;
     if (this.modelKey !== model) {
-      const first = !prev || prev.model.nodes.length !== model.nodes.length;
+      const first = !prev || prev.model.meta?.gridX !== model.meta?.gridX || prev.model.meta?.gridY !== model.meta?.gridY
+        || (!this.userMoved && prev.model.nodes.length !== model.nodes.length && props.clipZ == null);
       this.modelKey = model;
       this.nodesById = new Map(model.nodes.map((node) => [node.id, node]));
       this.computeBounds(model);
@@ -376,6 +407,12 @@ class Ctl {
       this.buildStatic(model, opts);
     }
     if (prev && props.viewNonce !== prev.viewNonce) { this.userMoved = false; this.setView(props.view ?? '3d'); }
+    else if (prev?.clipZ != null && props.clipZ != null && prev.clipZ !== props.clipZ) {
+      const rise = props.clipZ - this.controls.target.z;
+      this.camera.position.z += rise;
+      this.controls.target.z = props.clipZ;
+      this.controls.update();
+    }
     if (this.stationKey !== result) {
       this.stationKey = result;
       this.stations.clear();
@@ -392,6 +429,11 @@ class Ctl {
   computeBounds(model: Model) {
     const b = new THREE.Box3();
     for (const n of model.nodes) b.expandByPoint(new THREE.Vector3(n.x, n.y, n.z));
+    const { gridX = [], gridY = [], stories = [] } = model.meta ?? {};
+    if (gridX.length && gridY.length) {
+      b.expandByPoint(new THREE.Vector3(Math.min(...gridX.map((g) => g.x)), Math.min(...gridY.map((g) => g.y)), stories[0]?.z ?? 0));
+      b.expandByPoint(new THREE.Vector3(Math.max(...gridX.map((g) => g.x)), Math.max(...gridY.map((g) => g.y)), stories.at(-1)?.z ?? 0));
+    }
     b.getCenter(this.center);
     const sz = new THREE.Vector3();
     b.getSize(sz);
@@ -402,10 +444,10 @@ class Ctl {
     this.clear(this.stat);
     const P = PAL[this.theme];
     const zs = model.nodes.map((n) => n.z);
-    const zmin = Math.min(...zs);
+    const zmin = Math.min(model.meta?.stories?.[0]?.z ?? Infinity, ...zs);
     const grid = new THREE.GridHelper(this.size * 4, 40, P.grid1, P.grid2);
     grid.rotation.x = Math.PI / 2;
-    grid.position.set(this.center.x, this.center.y, zmin - 0.002);
+    grid.position.set(this.center.x, this.center.y, (Number.isFinite(zmin) ? zmin : 0) - 0.002);
     (grid.material as THREE.Material).transparent = true;
     (grid.material as THREE.Material).opacity = this.theme === 'light' ? 0.7 : 1;
     this.stat.add(grid);
@@ -444,7 +486,7 @@ class Ctl {
     }
     if (this.props?.hero) return;
     const gx = model.meta?.gridX, gy = model.meta?.gridY;
-    if (opts.grid && gx && gy) {
+    if (opts.grid && gx?.length && gy?.length) {
       const xs = gx.map((g) => g.x), ys = gy.map((g) => g.y);
       const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
       const off = this.size * 0.08;
@@ -470,7 +512,7 @@ class Ctl {
       }
     }
     const st = model.meta?.stories;
-    if (opts.stories && st && gx && gy && this.props?.clipZ == null) {
+    if (opts.stories && st && gx?.length && gy?.length && this.props?.clipZ == null) {
       const xs = gx.map((g) => g.x), ys = gy.map((g) => g.y);
       const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
       const off = this.size * 0.04;
@@ -1177,6 +1219,7 @@ class Ctl {
     this.renderer.domElement.remove();
     document.fonts.removeEventListener('loadingdone', this.labelFontChanged);
     this.labels.remove();
+    this.rubberBand.remove();
   }
 }
 

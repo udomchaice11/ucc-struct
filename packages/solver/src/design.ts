@@ -2,6 +2,7 @@
 // Units inside: N, mm, MPa. Inputs from analysis in kN, m.
 import { memberStations, type Stations } from './diagram';
 import { lookup } from './lookup';
+import { slabLoadForCase } from './slabs';
 import type { AnalysisResult, Model, SlabPanel } from './types';
 
 export const ES = 200000;
@@ -11,6 +12,8 @@ const floor25 = (v: number) => Math.floor(v / 25) * 25;
 
 export interface Bars { n: number; d: number; layers: number; As: number; label: string }
 export type Status = 'ok' | 'warn' | 'fail';
+export const CONCRETE_DESIGN_CODES = { eit: 'วสท. วิธีกำลัง', aci: 'ACI 318-19' } as const;
+export type ConcreteDesignCode = keyof typeof CONCRETE_DESIGN_CODES;
 
 export function flexureAs(MukNm: number, b: number, d: number, fc: number, fy: number) {
   const Mu = Math.abs(MukNm) * 1e6;
@@ -325,6 +328,8 @@ export interface SlabDesign {
   id: string; type: SlabPanel['type']; story: string;
   lx: number; ly: number; t: number; tmin: number;
   wu: number;
+  loadCombo?: string;
+  oneWayShear?: { Vu: number; phiVc: number };
   short: { neg: number; pos: number; bars: string; barsNeg: string };
   long: { neg: number; pos: number; bars: string; barsNeg: string };
   status: Status; notes: string[];
@@ -337,27 +342,33 @@ function slabBars(MkNm: number, t: number, fc: number, fy: number, maxS: number)
   const f = flexureAs(MkNm, 1000, d, fc, fy);
   const As = Math.max(f.As || 0, 0.0018 * 1000 * tmm);
   const s = Math.max(75, Math.min(floor25((1000 * area(db)) / As), floor25(maxS)));
-  return { label: `DB${db} @ ${s} mm`, ok: f.ok };
+  return { label: `DB${db} @ ${s} mm`, ok: f.ok && (1000 * area(db)) / s >= As - 1e-8, d, provided: (1000 * area(db)) / s };
 }
 
-export function designSlab(model: Model, p: SlabPanel): SlabDesign {
+export function designSlab(model: Model, p: SlabPanel, code: ConcreteDesignCode = 'eit'): SlabDesign {
   const mat = model.materials[0];
   const fc = mat.fc ?? 24, fy = mat.fy ?? 390;
   const lx = p.x1 - p.x0, ly = p.y1 - p.y0;
-  const wu = 1.2 * p.dead + 1.6 * p.live;
+  const factors = model.combos.filter((combo) => combo.kind === 'strength');
+  const governing = factors.reduce<{ id: string; q: number } | undefined>((best, combo) => {
+    const q = Object.entries(combo.factors).reduce((sum, [id, factor]) => sum + factor * slabLoadForCase(p, id), 0);
+    return !best || q > best.q ? { id: combo.id, q } : best;
+  }, undefined);
+  const wu = governing ? Math.max(0, governing.q) : 1.2 * p.dead + 1.6 * p.live;
   if (p.type === 'post-tensioned' || p.postTensioned) {
     const unchecked = { neg: 0, pos: 0, bars: '—', barsNeg: '—' };
     return {
       id: p.id, type: p.type, story: p.story, lx, ly, t: p.thickness, tmin: Number.NaN, wu,
-      short: unchecked, long: { ...unchecked }, status: 'warn',
+      loadCombo: governing?.id, short: unchecked, long: { ...unchecked }, status: 'warn',
       notes: ['พื้นโพสเทนชัน: ยังไม่ได้ตรวจแรงอัดล่วงหน้า แนวลวด การสูญเสียแรง และ punching shear'],
     };
   }
   const notes: string[] = ['วิธีประมาณ: แบ่งน้ำหนักแบบ Grashoff และสัมประสิทธิ์โมเมนต์แบบทางเดียว ใช้ตรวจเบื้องต้น จะแทนด้วย FEM แผ่นพื้นในเฟสถัดไป'];
   const beamB = (model.sections.find((s) => s.id === 'BEAM')?.shape?.b ?? 0.3);
   const hasExtraLoads = Object.keys(p.extraLoads ?? {}).length > 0;
-  let status: Status = hasExtraLoads ? 'warn' : 'ok';
-  if (hasExtraLoads) notes.unshift('โหลดพื้นรายแผงที่กำหนดเพิ่มรวมในการวิเคราะห์คานแล้ว ต้องนำไปตรวจออกแบบพื้นแยก');
+  const unusedLoads = hasExtraLoads ? Object.keys(p.extraLoads ?? {}).filter((id) => !factors.some((combo) => combo.factors[id])) : [];
+  let status: Status = unusedLoads.length ? 'warn' : 'ok';
+  if (unusedLoads.length) notes.unshift(`ชุดกำลังไม่ได้รวมน้ำหนักพื้นกรณี ${unusedLoads.join(', ')}`);
   const coef = (c0: boolean, c1: boolean) => ({ pos: c0 && c1 ? 1 / 16 : c0 || c1 ? 1 / 14 : 1 / 8, neg: c0 || c1 ? 1 / 10 : 1 / 24 });
   const [cx0, cx1, cy0, cy1] = p.continuous;
   let short = { neg: 0, pos: 0, bars: '', barsNeg: '' }, long = { neg: 0, pos: 0, bars: '', barsNeg: '' };
@@ -389,9 +400,22 @@ export function designSlab(model: Model, p: SlabPanel): SlabDesign {
   const sb = slabBars(short.pos, p.thickness, fc, fy, maxS), sn = slabBars(short.neg, p.thickness, fc, fy, maxS);
   const lb = slabBars(long.pos, p.thickness, fc, fy, maxS), ln2 = slabBars(long.neg, p.thickness, fc, fy, maxS);
   short.bars = sb.label; short.barsNeg = sn.label; long.bars = lb.label; long.barsNeg = ln2.label;
-  if (!sb.ok || !sn.ok || !lb.ok || !ln2.ok) { status = 'fail'; notes.push('ความหนาพื้นรับโมเมนต์ไม่พอ'); }
+  if (!sb.ok || !sn.ok || !lb.ok || !ln2.ok) { status = 'fail'; notes.push('ความหนาพื้นหรือปริมาณเหล็กรับโมเมนต์ไม่พอ'); }
   if (p.thickness + 1e-9 < tmin && p.type !== 'plank') { if (status === 'ok') status = 'warn'; notes.push(`ความหนา ${(p.thickness * 100).toFixed(0)} cm น้อยกว่าค่าต่ำสุดเพื่อควบคุมการแอ่นตัว ${(tmin * 100).toFixed(1)} cm`); }
-  return { id: p.id, type: p.type, story: p.story, lx, ly, t: p.thickness, tmin, wu, short, long, status, notes };
+  let oneWayShear: SlabDesign['oneWayShear'];
+  if (p.type === 'one-way-x' || p.type === 'one-way-y' || p.type === 'cantilever') {
+    const span = p.type === 'one-way-x' ? lx : p.type === 'one-way-y' ? ly : Math.min(lx, ly);
+    const continuous = p.type === 'one-way-x' ? cx0 || cx1 : cy0 || cy1;
+    const Vu = wu * span * (p.type === 'cantilever' ? 1 : continuous ? 0.625 : 0.5);
+    const d = Math.max(0, sn.d), rho = d > 0 ? Math.min(sb.provided, sn.provided) / (1000 * d) : 0;
+    // ACI 318-19 Table 22.5.5.1(c), normal-weight concrete without shear reinforcement and with Nu = 0.
+    const sizeFactor = Math.min(1, Math.sqrt(2 / (1 + 0.004 * d)));
+    const vcFactor = code === 'aci' ? Math.min(0.42, 0.66 * sizeFactor * Math.cbrt(rho)) : 0.17;
+    const phiVc = 0.75 * vcFactor * Math.sqrt(fc) * d;
+    oneWayShear = { Vu, phiVc };
+    if (Vu > phiVc) { status = 'fail'; notes.unshift('แรงเฉือนประมาณที่แนวรองรับเกินกำลังเฉือนของแถบพื้น 1 ม.'); }
+  }
+  return { id: p.id, type: p.type, story: p.story, lx, ly, t: p.thickness, tmin, wu, loadCombo: governing?.id, oneWayShear, short, long, status, notes };
 }
 
 // ───────────────────────── Footings ─────────────────────────
@@ -460,6 +484,7 @@ export interface DesignGroupResult {
 }
 
 export interface DesignSummary {
+  code: ConcreteDesignCode;
   beams: BeamDesign[];
   columns: ColumnDesign[];
   slabs: SlabDesign[];
@@ -515,7 +540,7 @@ function designGroups(model: Model, a: AnalysisResult, beams: Map<string, BeamDe
   return out;
 }
 
-export function designAll(model: Model, a: AnalysisResult): DesignSummary {
+export function designAll(model: Model, a: AnalysisResult, code: ConcreteDesignCode = 'eit'): DesignSummary {
   const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
   const grouped = new Set((model.designGroups ?? []).flatMap((g) => g.members));
   const beams = new Map<string, BeamDesign>();
@@ -528,9 +553,10 @@ export function designAll(model: Model, a: AnalysisResult): DesignSummary {
   }
   const groups = designGroups(model, a, beams, columns);
   const order = (kind: string) => model.members.filter((m) => m.kind === kind).map((m) => m.id);
-  const slabs = (model.meta?.slabs ?? []).map((p) => designSlab(model, p));
+  const slabs = (model.meta?.slabs ?? []).map((p) => designSlab(model, p, code));
   const footings = model.supports.map((s) => designFooting(model, a, s.node)).filter((x): x is FootingDesign => !!x);
   return {
+    code,
     beams: order('beam').map((id) => beams.get(id)).filter((x): x is BeamDesign => !!x),
     columns: order('column').map((id) => columns.get(id)).filter((x): x is ColumnDesign => !!x),
     slabs, footings, groups,

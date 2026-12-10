@@ -5,6 +5,15 @@ const TOL = 1e-3;
 
 export interface Bay { x0: number; y0: number; x1: number; y1: number }
 
+export function slabLoadForCase(panel: SlabPanel, caseId: string): number {
+  const cases = panel.cases ?? { dead: 'DL', sdl: 'SDL', live: 'LL' };
+  const sdl = panel.sdl ?? 0;
+  return (caseId === cases.dead ? panel.dead - sdl : 0)
+    + (caseId === cases.sdl ? sdl : 0)
+    + (caseId === cases.live ? panel.live : 0)
+    + (panel.extraLoads?.[caseId] ?? 0);
+}
+
 /** Horizontal beams on level z as segments. */
 function levelBeams(m: Model, z: number) {
   const nodes = new Map(m.nodes.map((n) => [n.id, n]));
@@ -41,8 +50,24 @@ export function findBay(m: Model, x: number, y: number, z: number): Bay | null {
  * two-way → trapezoids/triangles from 45° lines; one-way-x → the two edges at x0 and x1; one-way-y → the edges at y0 and y1.
  * Returns member loads for every beam lying on an edge, split at the trapezoid corners.
  */
-export function panelEdgeLoads(m: Model, p: Pick<SlabPanel, 'x0' | 'y0' | 'x1' | 'y1' | 'z' | 'type'>, q: number, caseId: string, src: string): { loads: MemberLoad[]; missing: string[] } {
-  const beams = levelBeams(m, p.z);
+type PanelGeometry = Pick<SlabPanel, 'x0' | 'y0' | 'x1' | 'y1' | 'z' | 'type'>;
+
+export function panelEdgeLoads(m: Model, p: PanelGeometry, q: number, caseId: string, src: string) {
+  return edgeLoads(levelBeams(m, p.z), p, q, caseId, src);
+}
+
+export function unsupportedSlabEdges(model: Model) {
+  const floors = new Map<number, ReturnType<typeof levelBeams>>();
+  return (model.meta?.slabs ?? []).flatMap((slab) => {
+    if (slab.type === 'cantilever') return [];
+    let beams = floors.get(slab.z);
+    if (!beams) { beams = levelBeams(model, slab.z); floors.set(slab.z, beams); }
+    const { missing } = edgeLoads(beams, slab, 0, '', slab.id);
+    return missing.length ? [{ id: slab.id, edges: missing }] : [];
+  });
+}
+
+function edgeLoads(beams: ReturnType<typeof levelBeams>, p: PanelGeometry, q: number, caseId: string, src: string): { loads: MemberLoad[]; missing: string[] } {
   const lx = p.x1 - p.x0, ly = p.y1 - p.y0;
   const r = Math.min(lx, ly) / 2;
   const loads: MemberLoad[] = [];
@@ -52,7 +77,7 @@ export function panelEdgeLoads(m: Model, p: Pick<SlabPanel, 'x0' | 'y0' | 'x1' |
   if (p.type === 'two-way' || p.type === 'post-tensioned') {
     edges.push({ name: 'y0', along: 'x', at: p.y0, s0: p.x0, s1: p.x1, peak: q * r, ramp: r }, { name: 'y1', along: 'x', at: p.y1, s0: p.x0, s1: p.x1, peak: q * r, ramp: r });
     edges.push({ name: 'x0', along: 'y', at: p.x0, s0: p.y0, s1: p.y1, peak: q * r, ramp: r }, { name: 'x1', along: 'y', at: p.x1, s0: p.y0, s1: p.y1, peak: q * r, ramp: r });
-  } else if (p.type === 'one-way-x') {
+  } else if (p.type === 'one-way-x' || (p.type === 'plank' && lx <= ly)) {
     edges.push({ name: 'x0', along: 'y', at: p.x0, s0: p.y0, s1: p.y1, peak: (q * lx) / 2, ramp: 0 }, { name: 'x1', along: 'y', at: p.x1, s0: p.y0, s1: p.y1, peak: (q * lx) / 2, ramp: 0 });
   } else {
     edges.push({ name: 'y0', along: 'x', at: p.y0, s0: p.x0, s1: p.x1, peak: (q * ly) / 2, ramp: 0 }, { name: 'y1', along: 'x', at: p.y1, s0: p.x0, s1: p.x1, peak: (q * ly) / 2, ramp: 0 });
@@ -74,6 +99,7 @@ export function panelEdgeLoads(m: Model, p: Pick<SlabPanel, 'x0' | 'y0' | 'x1' |
       const lo = Math.max(Math.min(ci, cj), e.s0), hi = Math.min(Math.max(ci, cj), e.s1);
       if (hi - lo < TOL) continue;
       covered += hi - lo;
+      if (q === 0) continue;
       const pts = [...new Set([lo, hi, ...cuts.filter((c) => c > lo + TOL && c < hi - TOL)])].sort((a, b2) => a - b2);
       const f = (s: number) => (s - ci) / (cj - ci);
       for (let k = 0; k < pts.length - 1; k++) {
