@@ -376,10 +376,13 @@ export interface ModalResult {
   }[];
 }
 
+export type AccidentalTorsionCase = 'X+' | 'X-' | 'Y+' | 'Y-';
+
 export interface AnalysisResult {
   cases: Record<string, LoadResult>;
   combos: Record<string, LoadResult>;
   stats: AnalysisStats;
   modal?: ModalResult;
+  eccentricModal?: Record<AccidentalTorsionCase, ModalResult>;
   secondOrder?: { source: 'case' | 'combo'; id: string; iterations: number; relativeChange: number };
 }

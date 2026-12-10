@@ -254,11 +254,13 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
   const [runCases, setRunCases] = useState<string[] | null>(null);
   const [linearSolver, setLinearSolver] = useState<LinearSolver>('skyline');
   const [modalCount, setModalCount] = useState(0);
+  const [accidentalTorsion, setAccidentalTorsion] = useState(false);
   const [secondOrderKey, setSecondOrderKey] = useState('');
   const [modeIndex, setModeIndex] = useState(0);
   const [modalPlaying, setModalPlaying] = useState(false);
   const [deformationPlaying, setDeformationPlaying] = useState(false);
   const modesToRun = runDim === 'XY' ? 0 : modalCount;
+  const runAccidental = !!(modesToRun && accidentalTorsion && runDim === '3D');
   const [hadResults, setHadResults] = useState(false);
   const runModel = useMemo(() => analysisSubset(model, runCases), [model, runCases]);
   const secondOrderChoices = runDim === '3D' && runModel.members.length ? [
@@ -275,6 +277,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
   const [runLog, setRunLog] = useState<{ elapsed: number; message: string }[]>([]);
   const currentRun = requestedRun?.source === full && requestedRun.input === runModel && requestedRun.dimension === runDim
     && requestedRun.solver === linearSolver && (requestedRun.modal?.count ?? 0) === modesToRun
+    && !!requestedRun.modal?.accidentalTorsion === runAccidental
     && requestedRun.secondOrder?.id === secondOrderChoice?.id && requestedRun.secondOrder?.source === secondOrderChoice?.source ? requestedRun : null;
   const resetAnalysis = () => {
     setRequestedRun(null);
@@ -311,6 +314,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
     setRunLog([{ elapsed: 0, message: `Check Model ผ่าน · เริ่มวิเคราะห์ ${runModel.cases.map((item) => item.id).join(', ')}` }]);
     const modal = modesToRun ? {
       count: modesToRun,
+      accidentalTorsion: runAccidental,
       loads: runCases ? { cases: full.cases, nodalLoads: full.nodalLoads, memberLoads: full.memberLoads, shellLoads: full.shellLoads } : undefined,
     } : undefined;
     const secondOrder = secondOrderChoice ? { source: secondOrderChoice.source, id: secondOrderChoice.id } : undefined;
@@ -1381,6 +1385,10 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
         {!xy && <SelectField<number> label="จำนวนโหมด (Modal)" value={modalCount} onChange={setModalCount} disabled={analysisPending}
           options={[{ v: 0, l: 'วิเคราะห์สถิต' }, { v: 3, l: 'สถิต + 3 โหมด' }, { v: 6, l: 'สถิต + 6 โหมด' }, { v: 12, l: 'สถิต + 12 โหมด' }, { v: 24, l: 'สถิต + 24 โหมด' }]} />}
         {!xy && modalCount > 0 && <button className="btn" onClick={() => openForm('massSource')}>ดู Mass Source</button>}
+        {!xy && modalCount > 0 && <label className="field"><span>
+          <input type="checkbox" checked={accidentalTorsion} onChange={(event) => setAccidentalTorsion(event.target.checked)} disabled={analysisPending} />
+          {' '}แรงบิดโดยบังเอิญ ±5% (Rigid Diaphragm)
+        </span></label>}
         {!!secondOrderChoices.length && <SelectField label="วิเคราะห์อันดับสอง P-Δ/P-δ" value={secondOrderChoice?.v ?? ''} onChange={setSecondOrderKey} disabled={analysisPending}
           options={[{ v: '', l: 'อันดับหนึ่งทุกกรณี' }, ...secondOrderChoices]} />}
         {secondOrderChoice && <p className="dim">ผลอันดับสองใช้เฉพาะ {secondOrderChoice.l} โปรแกรมคำนวณชุดรวมที่เลือกพร้อมกันและแสดงการลู่เข้าใน Run Log</p>}
@@ -1418,7 +1426,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
       </FloatWin>}
       {forms.includes('spectrum') && <FloatWin title="Response Spectrum · มยผ. 1301/1302-61" centered onClose={() => closeForm('spectrum')} width={700}
         footer={<button className="btn" onClick={configureSpectrum}>ตั้งค่าสเปกตรัม</button>}>
-        {a?.modal ? <ResponseSpectrumPanel model={model} modal={a.modal} seismic={params.seismic} units={units} /> : <>
+        {a?.modal ? <ResponseSpectrumPanel model={model} modal={a.modal} eccentricModal={a.eccentricModal} seismic={params.seismic} units={units} /> : <>
           <p>เลือกจำนวนโหมดใน Check Model แล้วรันวิเคราะห์โครง 3D เพื่อใช้คาบและรูปโหมดของโมเดลปัจจุบัน</p>
           <button className="btn btn-primary" onClick={() => { closeForm('spectrum'); inspectModel(); }}>เปิด Check Model</button>
         </>}

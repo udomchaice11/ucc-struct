@@ -13,6 +13,7 @@ function resultBuffers(result: AnalysisResult): ArrayBuffer[] {
     Object.values(load.local).forEach(use);
   }
   for (const mode of result.modal?.modes ?? []) use(mode.displacement);
+  for (const analysis of Object.values(result.eccentricModal ?? {})) for (const mode of analysis.modes) use(mode.displacement);
   return [...buffers];
 }
 

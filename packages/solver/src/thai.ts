@@ -95,10 +95,10 @@ const interp = (xs: number[], ys: number[], x: number) => {
 };
 
 export const SEISMIC_SYSTEMS = {
-  'rc-omf': { label: 'โครงต้านแรงดัด คสล. ธรรมดา (OMF)', R: 3, Cd: 2.5, Ct: 0.02 },
-  'rc-imf': { label: 'โครงต้านแรงดัด คสล. ความเหนียวปานกลาง (IMF)', R: 5, Cd: 4.5, Ct: 0.02 },
-  'rc-smf': { label: 'โครงต้านแรงดัด คสล. ความเหนียวพิเศษ (SMF)', R: 8, Cd: 5.5, Ct: 0.02 },
-  'steel-omf': { label: 'โครงต้านแรงดัดเหล็ก ธรรมดา', R: 3.5, Cd: 3, Ct: 0.03 },
+  'rc-omf': { label: 'โครงต้านแรงดัด คสล. ธรรมดา (OMF)', R: 3, Cd: 2.5, Ct: 0.02, omega0: 3 },
+  'rc-imf': { label: 'โครงต้านแรงดัด คสล. ความเหนียวปานกลาง (IMF)', R: 5, Cd: 4.5, Ct: 0.02, omega0: 3 },
+  'rc-smf': { label: 'โครงต้านแรงดัด คสล. ความเหนียวพิเศษ (SMF)', R: 8, Cd: 5.5, Ct: 0.02, omega0: 3 },
+  'steel-omf': { label: 'โครงต้านแรงดัดเหล็ก ธรรมดา', R: 3.5, Cd: 3, Ct: 0.03, omega0: 3 },
 } as const;
 export type SeismicSystem = keyof typeof SEISMIC_SYSTEMS;
 export type BangkokBasinZone = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10;
@@ -195,5 +195,5 @@ export function thaiSeismic(inp: ThaiSeismicInput, H: number) {
   const Sa = staticSa ?? 0;
   const Cs = tableOutOfRange ? 0 : Math.max((Sa * inp.Ie) / sys.R, 0.01);
   const k = T <= 0.5 ? 1 : T >= 2.5 ? 2 : 1 + (T - 0.5) / 2;
-  return { Fa, Fv, SDS, SD1, T, Ts, Sa, Cs, k, R: sys.R, Cd: sys.Cd, Ie: inp.Ie, tableOutOfRange };
+  return { Fa, Fv, SDS, SD1, T, Ts, Sa, Cs, k, R: sys.R, Cd: sys.Cd, Ie: inp.Ie, omega0: sys.omega0, tableOutOfRange };
 }

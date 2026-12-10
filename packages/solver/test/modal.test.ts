@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { analyze, defaultBuilding, generateBuilding, rectSection, type Model } from '../src';
+import { analyze, defaultBuilding, generateBuilding, rectSection, Skyline, type Model } from '../src';
+import { solveModes, type JointEquationMap } from '../src/modal';
+import { eccentricMassMaps } from '../src/modalEccentricity';
 
 const mass = 10;
 const material = { id: 'M', name: 'Spring surrogate', E: 100_000, G: 40_000, gamma: 0 };
@@ -58,5 +60,40 @@ describe('modal subspace solver', () => {
     expect(modal!.modes[0].period).toBeGreaterThan(modal!.modes[7].period);
     for (const q of [0, 1]) expect(modal!.modes.reduce((sum, mode) => sum + mode.massRatio[q], 0)).toBeLessThanOrEqual(1 + 1e-9);
     expect(modal!.modes[0].massRatio[0] + modal!.modes[0].massRatio[1]).toBeGreaterThan(0.1);
+  });
+
+  it('matches closed-form periods for a shifted rigid diaphragm and reverses the torsional coupling', () => {
+    const nodes = [{ id: 'L', x: 0, y: -2, z: 3 }, { id: 'R', x: 0, y: 2, z: 3 }];
+    const map: JointEquationMap = Array.from({ length: 12 }, (_, i) => i % 6 ? [] : [{ eq: 0, c: 1 }, { eq: 1, c: -nodes[i / 6].y }]);
+    const masses = Float64Array.of(10, 10);
+    const K = new Skyline(Int32Array.of(0, 1));
+    K.add(0, 0, 80); K.add(1, 1, 22); K.factor();
+    const shifts = eccentricMassMaps(nodes, masses, map, [{ id: 'D', ids: [0, 1], rotation: 1 }], [3]);
+    const plus = solveModes(K, 2, map, masses, 2, undefined, shifts[0].map);
+    const minus = solveModes(K, 2, map, masses, 2, undefined, shifts[1].map);
+    const M = 20, J = M * (4 + 0.2 ** 2), determinant = M * J - (M * 0.2) ** 2;
+    const B = 80 * J + 22 * M;
+    const periods = [-1, 1].map((sign) => 2 * Math.PI / Math.sqrt((B + sign * Math.sqrt(B ** 2 - 4 * determinant * 80 * 22)) / (2 * determinant)));
+    for (const [i, T] of periods.entries()) {
+      expect(plus.modes[i].period).toBeCloseTo(T, 10);
+      expect(minus.modes[i].period).toBeCloseTo(T, 10);
+      const rotationRatio = ({ displacement }: typeof plus.modes[number]) =>
+        (displacement[0] - displacement[6]) / (2 * (displacement[0] + displacement[6]));
+      expect(rotationRatio(plus.modes[i])).toBeCloseTo(-rotationRatio(minus.modes[i]), 9);
+    }
+    expect(plus.totalMass[0]).toBe(20);
+    expect(plus.modes.reduce((sum, mode) => sum + mode.massRatio[0], 0)).toBeCloseTo(1, 10);
+  });
+
+  it('reuses the structural stiffness for four shifted modal analyses and omits incomplete diaphragm cases', () => {
+    const model = generateBuilding(defaultBuilding);
+    const solved = analyze(model, undefined, { solver: 'sparse', modal: { count: 6, accidentalTorsion: true } });
+    expect(Object.keys(solved.eccentricModal ?? {})).toEqual(['X+', 'X-', 'Y+', 'Y-']);
+    expect(solved.eccentricModal?.['X+'].totalMass).toEqual(solved.modal?.totalMass);
+    expect(solved.eccentricModal?.['X+'].modes.some((mode, i) => Math.abs(mode.period - solved.modal!.modes[i].period) > 1e-4)).toBe(true);
+    const without = analyze({ ...model, diaphragms: [] }, undefined, { modal: { count: 3, accidentalTorsion: true } });
+    expect(without.modal).toBeDefined();
+    expect(without.eccentricModal).toBeUndefined();
+    expect(without.stats.warnings.join('\n')).toContain('Rigid Diaphragm');
   });
 });

@@ -58,6 +58,7 @@ export function solveModes(
   nodeMass: Float64Array,
   requested: number,
   progress?: (message: string) => void,
+  inertiaMap = map,
 ): ModalResult {
   const totalMass = [0, 0, 0];
   let horizontalMass = 0;
@@ -65,9 +66,9 @@ export function solveModes(
   const active: { terms: JointEquationMap[number]; mass: number }[] = [];
   for (const [node, mass] of nodeMass.entries()) {
     if (!(mass > 0)) continue;
-    if (map[node * 6].length || map[node * 6 + 1].length) horizontalMass += mass;
+    if (inertiaMap[node * 6].length || inertiaMap[node * 6 + 1].length) horizontalMass += mass;
     for (let q = 0; q < 3; q++) {
-      const terms = map[node * 6 + q];
+      const terms = inertiaMap[node * 6 + q];
       if (!terms.length) continue;
       active.push({ terms, mass });
       totalMass[q] += mass;

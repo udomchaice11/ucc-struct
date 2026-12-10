@@ -759,7 +759,37 @@ export function applyOps(base: Model, ops: Op[]): { model: Model; warnings: stri
     if (errors.length) {
       m.meta = { ...m.meta, meshErrors: errors };
       warnings.push(...errors);
-    } else m = candidate;
+    } else {
+      // Carry a whole-floor rigid diaphragm onto the generated Shell joints at that elevation.
+      const originalJoints = new Map(m.nodes.map((node) => [node.id, node]));
+      const originalConnected = new Set([...m.members.flatMap((item) => [item.i, item.j]), ...(m.shells ?? []).flatMap((item) => item.nodes)]);
+      const shellJoints = new Set((candidate.shells ?? []).flatMap((item) => item.nodes));
+      const assignedJoints = new Set((candidate.diaphragms ?? []).flatMap((entry) => entry.nodes));
+      const planLevel = (z: number) => Math.round(z / TOL);
+      const connectedOnLevel = new Map<number, string[]>();
+      for (const id of originalConnected) {
+        const joint = originalJoints.get(id);
+        if (!joint) continue;
+        const key = planLevel(joint.z);
+        const ids = connectedOnLevel.get(key) ?? [];
+        ids.push(id); connectedOnLevel.set(key, ids);
+      }
+      for (const diaphragm of candidate.diaphragms ?? []) {
+        const source = originalJoints.get(diaphragm.nodes[0]);
+        if (!source) continue;
+        const key = planLevel(source.z), current = connectedOnLevel.get(key) ?? [];
+        const assigned = new Set(diaphragm.nodes);
+        if (current.length < 2 || current.some((id) => !assigned.has(id))) continue;
+        for (const joint of candidate.nodes) {
+          if (planLevel(joint.z) === key && shellJoints.has(joint.id) && !originalConnected.has(joint.id) && !assignedJoints.has(joint.id)) {
+            assigned.add(joint.id);
+            assignedJoints.add(joint.id);
+          }
+        }
+        diaphragm.nodes = [...assigned];
+      }
+      m = candidate;
+    }
   }
   const pileGroups = new Map((m.meta?.foundations ?? []).filter((cap) => (cap.pileAxialStiffness ?? 0) > 0).map((cap) => [cap.node, cap]));
   if (pileGroups.size) m.supports = m.supports.map((support) => {

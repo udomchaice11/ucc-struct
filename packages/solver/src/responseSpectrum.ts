@@ -36,6 +36,8 @@ export interface SpectrumResult {
   method: Exclude<SpectrumCombination, 'auto'>;
   closeModes: boolean;
   damping: number;
+  importance: number;
+  overstrength: number;
   approximatePeriod: number;
   directions: SpectrumDirection[];
   warnings: string[];
@@ -72,7 +74,12 @@ export function responseSpectrumFramePeaks(model: Model, modal: ModalResult, res
   const a = model.nodes.find((node) => node.id === member.i)!, b = model.nodes.find((node) => node.id === member.j)!;
   const vertical = member.kind === 'column' || (Math.abs(a.z - b.z) > STOREY_TOLERANCE
     && Math.hypot(a.x - b.x, a.y - b.y) <= STOREY_TOLERANCE);
-  const scaled = elastic.map((value, i) => vertical && (i % 6 === 1 || i % 6 === 2) ? undefined : value * direction.forceFactor);
+  // For vertical frame shear use the selected directional fundamental mode and DPT 4.2-3.
+  const scaled = elastic.map((value, i) => {
+    if (!vertical || (i % 6 !== 1 && i % 6 !== 2)) return value * direction.forceFactor;
+    return combinePeak(values.map((mode, k) => mode[i] * (k + 1 === direction.referenceMode
+      ? direction.forceFactor * result.overstrength : result.importance)), correlation);
+  });
   return { elastic, scaled, vertical };
 }
 
@@ -197,5 +204,5 @@ export function thaiResponseSpectrum(
       staticBaseShear, minimumBaseShear, modalBaseShear, scaledBaseShear: scale * modalBaseShear, scale, forceFactor: scale * criteria.Ie / criteria.R, storeys });
   }
   if (!directions.length) throw new Error('ไม่พบโหมดที่มีมวลมีส่วนร่วมในแนวราบ');
-  return { method, closeModes, damping, approximatePeriod: criteria.T, directions, warnings };
+  return { method, closeModes, damping, importance: criteria.Ie, overstrength: criteria.omega0, approximatePeriod: criteria.T, directions, warnings };
 }

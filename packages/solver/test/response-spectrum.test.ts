@@ -95,8 +95,24 @@ describe('Thai modal response spectrum summary', () => {
     expect(peaks.elastic[7]).toBeCloseTo(elasticV, 8);
     expect(peaks.elastic[5]).toBeCloseTo(elasticV * L / 2, 8);
     expect(peaks.elastic[11]).toBeCloseTo(elasticV * L / 2, 8);
-    expect(peaks.scaled[1]).toBeUndefined();
+    expect(peaks.scaled[1]).toBeCloseTo(3 * spectrum.directions[0].scaledBaseShear, 8);
     expect(peaks.scaled[5]).toBeCloseTo(spectrum.directions[0].scaledBaseShear * L / 2, 8);
+  });
+
+  it('weights higher-mode vertical-member shears by I and the fundamental by SF I Ω₀/R', () => {
+    const modal = oscillator(0.7);
+    const first = modal.modes[0];
+    first.participation[0] /= Math.SQRT2;
+    modal.modes.push({ ...first, period: 0.3, frequency: 1 / 0.3 });
+    const frame = { ...model, materials: [{ id: 'C', name: 'Concrete', E: 30e6, G: 12e6, gamma: 24 }],
+      sections: [{ id: 'C', name: 'Column', A: 1, I22: 0.01, I33: 0.01, J: 0.002 }] };
+    const spectrum = thaiResponseSpectrum(frame, modal, { ...thai, Ie: 1.25 });
+    const x = spectrum.directions[0];
+    expect(x.referenceMode).toBe(1);
+    const peak = responseSpectrumFramePeaks(frame, modal, spectrum, 'X', 'C')!;
+    const shear = modal.modes.map((mode, i) =>
+      (12 * 30e6 * 0.01 / 3 ** 3) * x.modes[i].Sa * g * (mode.period / (2 * Math.PI)) ** 2 / Math.SQRT2);
+    expect(peak.scaled[1]).toBeCloseTo(Math.hypot(shear[0] * x.forceFactor * 3, shear[1] * 1.25), 8);
   });
 
   it('follows intermediate wall mesh nodes when calculating drift at story elevations', () => {

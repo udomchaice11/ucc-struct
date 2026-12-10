@@ -100,4 +100,17 @@ describe('conforming floor model', () => {
     expect(Math.abs(response[2] - reference)).toBeLessThan(Math.abs(response[0] - reference));
     expect(Math.abs((response[2] - reference) / reference)).toBeLessThan(0.05);
   });
+
+  it('includes newly meshed floor mass in a whole-floor rigid diaphragm for accidental torsion', () => {
+    const base = generateBuilding({ ...defaultBuilding, xSpans: [4], ySpans: [4], storyHeights: [3.5],
+      cantilever: { xNeg: 0, xPos: 0, yNeg: 0, yPos: 0 }, diaphragm: true });
+    const panel = base.meta!.slabs![0];
+    const { model, warnings } = applyOps(base, [{ op: 'slabMesh', ids: [panel.id], mesh: { size: 1.5 } }]);
+    expect(warnings).toEqual([]);
+    const diaphragm = new Set(model.diaphragms![0].nodes);
+    expect(diaphragm.size).toBeGreaterThan(base.diaphragms![0].nodes.length);
+    expect(model.shells!.every((shell) => shell.nodes.every((joint) => diaphragm.has(joint)))).toBe(true);
+    const result = analyze(model, undefined, { solver: 'sparse', modal: { count: 6, accidentalTorsion: true } });
+    expect(Object.keys(result.eccentricModal ?? {})).toHaveLength(4);
+  });
 });

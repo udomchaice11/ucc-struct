@@ -5,6 +5,7 @@ import { createLinearSystem, type LinearSystem, type LinearSolver, type SparseKe
 import { prepareShell } from './shell';
 import { frameWithGeometricStiffness } from './geometric';
 import { ModalConvergenceError, solveModes } from './modal';
+import { eccentricMassMaps } from './modalEccentricity';
 import type { AnalysisResult, LoadResult, Material, MemberDef, Model, NodeDef, Section, Seg, ShellForces } from './types';
 
 const DOF_NAMES = ['UX', 'UY', 'UZ', 'RX', 'RY', 'RZ'];
@@ -245,6 +246,8 @@ export function rcmOrder(n: number, edges: (add: (a: number, b: number) => void)
 
 export interface ModalOptions {
   count: number;
+  /** Solve four independent rigid-diaphragm inertia shifts for DPT §4.2.5. */
+  accidentalTorsion?: boolean;
   factors?: Record<string, number>;
   masses?: Record<string, number>;
   /** Full gravity loads when only a subset of static cases is scheduled. */
@@ -487,6 +490,7 @@ export function analyze(model: Model, progress?: (message: string) => void, { so
   factor(K);
 
   progress?.(`ตัวประกอบ K · ${K.size.toLocaleString('en-US')} ช่อง`);
+  let eccentricModal: AnalysisResult['eccentricModal'];
   const modalResult = modal ? (() => {
     if (!Number.isInteger(modal.count) || modal.count < 1 || modal.count > 24) throw new ModelError('Modal รองรับการขอผลครั้งละ 1–24 โหมด');
     const masses = new Float64Array(nn);
@@ -544,13 +548,29 @@ export function analyze(model: Model, progress?: (message: string) => void, { so
       }
     }
     progress?.(`Modal · คำนวณรูปโหมดจากเมทริกซ์มวลที่จุดต่อ · ขอ ${modal.count} โหมด`);
+    let regular: NonNullable<AnalysisResult['modal']>;
     try {
-      return solveModes(K, neq, map, masses, modal.count, progress);
+      regular = solveModes(K, neq, map, masses, modal.count, progress);
     } catch (error) {
       if (!(error instanceof ModalConvergenceError)) throw error;
       warnings.push(error.message);
       return undefined;
     }
+    if (modal.accidentalTorsion) {
+      try {
+        const groups = dias.map((dia, i) => ({ id: dia.id, ids: dia.ids, rotation: masterEq[i][2] }));
+        const levels = model.meta?.stories?.slice(1).map((story) => story.z);
+        const scenarios = eccentricMassMaps(model.nodes, masses, map, groups, levels);
+        eccentricModal = Object.fromEntries(scenarios.map((scenario) => {
+          progress?.(`Modal · แรงบิดโดยบังเอิญ ${scenario.id} · เลื่อนมวล 5%`);
+          return [scenario.id, solveModes(K, neq, map, masses, modal.count, progress, scenario.map)];
+        })) as NonNullable<AnalysisResult['eccentricModal']>;
+      } catch (error) {
+        const message = `แรงบิดโดยบังเอิญ: ${error instanceof Error ? error.message : String(error)}`;
+        warnings.push(message); progress?.(message);
+      }
+    }
+    return regular;
   })() : undefined;
   const solveCase = (
     caseId: string, name: string, selfWeight: number, system = elasticSystem, frames = elems,
@@ -727,7 +747,8 @@ export function analyze(model: Model, progress?: (message: string) => void, { so
     }
     if (!secondOrderResult) throw new ModelError(`P-Δ/P-δ ${load.id} ไม่ลู่เข้าใน 25 รอบ`);
   }
-  return { cases, combos, ...(secondOrderResult ? { secondOrder: secondOrderResult } : {}), ...(modalResult ? { modal: modalResult } : {}), stats: { nodes: nn, members: elems.length, ...(shellCount ? { shells: shellCount } : {}), dof: ndof, equations: neq, profile: K.size, solver, kernel, ordering, ms: now() - t0, warnings } };
+  return { cases, combos, ...(secondOrderResult ? { secondOrder: secondOrderResult } : {}), ...(modalResult ? { modal: modalResult } : {}),
+    ...(eccentricModal ? { eccentricModal } : {}), stats: { nodes: nn, members: elems.length, ...(shellCount ? { shells: shellCount } : {}), dof: ndof, equations: neq, profile: K.size, solver, kernel, ordering, ms: now() - t0, warnings } };
 }
 
 type SegmentCache = Map<number, WeakMap<Seg, Seg>>;
