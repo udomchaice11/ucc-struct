@@ -328,6 +328,8 @@ export interface AnalysisStats {
 export interface ModalResult {
   /** Active mass for global X, Y and Z (kN·s²/m). */
   totalMass: number[];
+  /** Mass of joints free to move in at least one horizontal direction (kN·s²/m). */
+  horizontalMass: number;
   iterations: number;
   modes: {
     period: number;

@@ -60,10 +60,12 @@ export function solveModes(
   progress?: (message: string) => void,
 ): ModalResult {
   const totalMass = [0, 0, 0];
+  let horizontalMass = 0;
   const loadDirections = totalMass.map(() => new Float64Array(equations));
   const active: { terms: JointEquationMap[number]; mass: number }[] = [];
   for (const [node, mass] of nodeMass.entries()) {
     if (!(mass > 0)) continue;
+    if (map[node * 6].length || map[node * 6 + 1].length) horizontalMass += mass;
     for (let q = 0; q < 3; q++) {
       const terms = map[node * 6 + q];
       if (!terms.length) continue;
@@ -139,7 +141,7 @@ export function solveModes(
     });
     if (modes.length === count && modes.every((mode) => mode.error <= tolerance)) {
       progress?.(`Modal · ลู่เข้าที่รอบ ${iteration} · ${modes.length} โหมด`);
-      return { totalMass, modes, iterations: iteration };
+      return { totalMass, horizontalMass, modes, iterations: iteration };
     }
     basis = orthonormalize(image);
     if (basis.length < count) break;

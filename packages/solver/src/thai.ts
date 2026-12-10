@@ -133,6 +133,39 @@ const basinSpectra: Record<SeismicDamping, number[][]> = {
   ],
 };
 
+// Dynamic tables 1.4-6 and 1.4-7 differ from the equivalent-static tables at 0.01 s and 0.2 s.
+const basinDynamicShort: Record<SeismicDamping, readonly (readonly [number, number])[]> = {
+  2.5: [
+    [0.208, 0.654], [0.136, 0.318], [0.111, 0.266], [0.102, 0.260], [0.075, 0.148],
+    [0.099, 0.226], [0.093, 0.200], [0.085, 0.236], [0.080, 0.205], [0.115, 0.383],
+  ],
+  5: [
+    [0.208, 0.495], [0.136, 0.257], [0.111, 0.212], [0.102, 0.211], [0.075, 0.128],
+    [0.099, 0.189], [0.093, 0.167], [0.085, 0.189], [0.080, 0.165], [0.115, 0.301],
+  ],
+};
+
+/** Sa in units of g. Bangkok values are interpolated linearly within the tabulated period range. */
+export function dptSpectrumSa(
+  { SDS, SD1, basinZone, damping }: { SDS: number; SD1: number; basinZone?: BangkokBasinZone; damping: SeismicDamping },
+  T: number,
+  method: 'static' | 'dynamic',
+): number | undefined {
+  if (!Number.isFinite(T) || T < 0) return undefined;
+  if (basinZone) {
+    if (T < basinPeriods[0] - 1e-9 || T > basinPeriods[basinPeriods.length - 1] + 1e-9) return undefined;
+    const row = basinSpectra[damping]?.[basinZone - 1];
+    if (!row) return undefined;
+    const values = method === 'dynamic' ? [...basinDynamicShort[damping][basinZone - 1], ...row.slice(2)] : row;
+    return interp(basinPeriods, values, T);
+  }
+  const Ts = SD1 > SDS ? 1 : SDS > 0 ? SD1 / SDS : 0;
+  const short = 0.2 * Ts;
+  if (method === 'dynamic' && T < short) return SDS * (0.4 + (damping === 2.5 ? 3.88 : 3) * T / Ts);
+  const sa = T > Ts ? SD1 / T : SD1 > SDS ? interp([0.2, 1], [SDS, SD1], T) : SDS;
+  return method === 'dynamic' && damping === 2.5 ? sa / 0.85 : sa;
+}
+
 export interface ThaiSeismicInput {
   /** Mapped spectral accelerations (g), or legacy regional SDS/SD1 overrides. */
   Ss: number;
@@ -151,14 +184,15 @@ export function thaiSeismic(inp: ThaiSeismicInput, H: number) {
   const sys = SEISMIC_SYSTEMS[inp.system];
   const Fa = interp([0.25, 0.5, 0.75, 1.0, 1.25], FA[inp.site], inp.Ss);
   const Fv = interp([0.1, 0.2, 0.3, 0.4, 0.5], FV[inp.site], inp.S1);
-  const spectrum = inp.basinZone ? basinSpectra[inp.basinDamping === 2.5 ? 2.5 : 5][inp.basinZone - 1] : undefined;
+  const damping = inp.basinDamping === 2.5 ? 2.5 : 5;
+  const spectrum = inp.basinZone ? basinSpectra[damping][inp.basinZone - 1] : undefined;
   const SDS = spectrum?.[1] ?? inp.sds ?? (2 / 3) * Fa * inp.Ss;
   const SD1 = spectrum?.[3] ?? inp.sd1 ?? (2 / 3) * Fv * inp.S1;
   const T = sys.Ct * H;
   const Ts = SD1 > SDS ? 1 : SDS > 0 ? SD1 / SDS : 0;
-  const tableOutOfRange = !!spectrum && (T < basinPeriods[0] - 1e-9 || T > basinPeriods[basinPeriods.length - 1] + 1e-9);
-  const Sa = spectrum ? (tableOutOfRange ? 0 : interp(basinPeriods, spectrum, T))
-    : T > Ts ? SD1 / T : SD1 > SDS ? interp([0.2, 1], [SDS, SD1], T) : SDS;
+  const staticSa = dptSpectrumSa({ SDS, SD1, basinZone: inp.basinZone, damping }, T, 'static');
+  const tableOutOfRange = staticSa === undefined;
+  const Sa = staticSa ?? 0;
   const Cs = tableOutOfRange ? 0 : Math.max((Sa * inp.Ie) / sys.R, 0.01);
   const k = T <= 0.5 ? 1 : T >= 2.5 ? 2 : 1 + (T - 0.5) / 2;
   return { Fa, Fv, SDS, SD1, T, Ts, Sa, Cs, k, R: sys.R, Cd: sys.Cd, Ie: inp.Ie, tableOutOfRange };

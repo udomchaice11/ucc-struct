@@ -18,6 +18,7 @@ export { memberAxes, memberEnds, type Vec3 } from './frame';
 export * as io from './io';
 export { designPrecastWall, cutPanels, defaultPrecastWall, designStair, defaultStair, type PrecastWallInput, type PrecastWallResult, type PanelResult, type Opening, type StairInput, type StairResult } from './precast';
 export * from './thai';
+export * from './responseSpectrum';
 export * from './seismicRegulation';
 export * from './windCfd';
 export { findBay, panelEdgeLoads, slabLoadForCase, unsupportedSlabEdges, type Bay } from './slabs';

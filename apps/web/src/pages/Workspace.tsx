@@ -14,7 +14,9 @@ import { GridStoryForm, SectionsForm } from '../components/Forms';
 import Inspector from '../components/Inspector';
 import LateralResults, { type LateralCaseId } from '../components/LateralResults';
 import LoadDefinitions from '../components/LoadDefinitions';
+import { SeismicFields } from '../components/LoadFields';
 import MassSourceForm from '../components/MassSourceForm';
+import ResponseSpectrumPanel from '../components/ResponseSpectrumPanel';
 import PtLayoutForm from '../components/PtLayoutForm';
 import ModelFoundations from '../components/ModelFoundations';
 import MemberLoads, { type AppliedLoadMode } from '../components/MemberLoads';
@@ -52,7 +54,7 @@ import { UNIT_SYS, unitOf, type UnitSys } from '../lib/units';
 
 const WindCfd = lazy(() => import('../components/WindCfd'));
 
-type Form = 'replicate' | 'beamGroups' | 'tables' | 'runCases' | 'snap' | 'diaphragm' | 'foundations' | 'modelCheck' | 'runLog' | 'designCode' | 'massSource' | 'modal' | 'ptLayout' | 'memberLoads' | 'lateral' | 'windCfd' | 'roof' | 'loadDefinitions' | 'memberName' | 'reactions' | 'model' | 'grid' | 'materials' | 'sections' | 'loads' | 'groups' | 'analysis' | 'bench' | 'modules' | 'shortcuts' | 'about' | 'plans' | 'checks' | 'ai' | 'slabs' | 'start' | 'seismicRegulation';
+type Form = 'replicate' | 'beamGroups' | 'tables' | 'runCases' | 'snap' | 'diaphragm' | 'foundations' | 'modelCheck' | 'runLog' | 'designCode' | 'massSource' | 'modal' | 'spectrum' | 'spectrumSettings' | 'ptLayout' | 'memberLoads' | 'lateral' | 'windCfd' | 'roof' | 'loadDefinitions' | 'memberName' | 'reactions' | 'model' | 'grid' | 'materials' | 'sections' | 'loads' | 'groups' | 'analysis' | 'bench' | 'modules' | 'shortcuts' | 'about' | 'plans' | 'checks' | 'ai' | 'slabs' | 'start' | 'seismicRegulation';
 type Pane = 0 | 1;
 type PaneDisplay = { display: Display; displacement?: DisplacementAxis; choice: { source: ResultSource; id: string } };
 const freshPane = (): PaneDisplay => ({ display: 'none', choice: { source: 'combo', id: 'U2' } });
@@ -262,7 +264,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
     setRequestedRun(null);
     setCompletedRun(null);
     setDesignOn(false);
-    closeForm('modal'); setModeIndex(0); setModalPlaying(false);
+    closeForm('modal'); closeForm('spectrum'); setModeIndex(0); setModalPlaying(false);
     setPaneDisplays((state) => state.map((pane) => ({ ...pane, display: 'none', displacement: undefined })) as [PaneDisplay, PaneDisplay]);
     setReport(false);
   };
@@ -362,6 +364,8 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
     setPaneDisplays((state) => changePane(state, 0, { ...state[0], display: 'none', displacement: undefined }));
     openForm('modal');
   };
+  const showSpectrum = () => { closeForm('runLog'); closeForm('modal'); setModalPlaying(false); openForm('spectrum'); };
+  const configureSpectrum = () => { closeForm('spectrum'); openForm('spectrumSettings'); };
   const ds = useMemo(() => (designOn && a ? designAll(model, a, designCode) : null), [designOn, a, model, designCode]);
   const designReady = !!a && model.combos.some((item) => item.kind === 'strength') && model.combos.every((item) => !!a.combos[item.id]);
   const startDesign = () => {
@@ -923,6 +927,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
       { label: 'รันวิเคราะห์', icon: <Play size={14} />, run: runAnalysis, disabled: analysisPending },
       { label: 'Run Log…', run: () => openForm('runLog'), disabled: !runLog.length },
       { label: 'คาบและรูปโหมด (Modal)…', run: showModal, disabled: !a?.modal },
+      { label: 'Response Spectrum · มยผ. 1301/1302-61…', run: showSpectrum },
       { sep: true },
       { label: analysisPending ? 'ยกเลิกการวิเคราะห์' : 'ล้างผลวิเคราะห์', run: stopAnalysis, disabled: !currentRun },
       { label: 'ผลวิเคราะห์ · drift · แรงปฏิกิริยา…', run: () => openForm('analysis'), disabled: !a },
@@ -1330,6 +1335,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
           <button onClick={open3d}>เปิด 3D</button>
           <button aria-pressed={modalPlaying} onClick={() => { open3d(); setModalPlaying(!modalPlaying); }}>{modalPlaying ? 'หยุดภาพเคลื่อนไหว' : 'เล่นภาพเคลื่อนไหว'}</button>
         </div>
+        <button className="btn" onClick={showSpectrum}>Response Spectrum · มยผ.</button>
         <p className="dim">เส้นสีแดงแสดงรูปโหมดแบบขยาย ความเร็วภาพตั้งไว้สำหรับดูรูปทรง คาบจริงอยู่ในตาราง</p>
         <table className="table"><thead><tr><th>โหมด</th><th>คาบ (s)</th><th>Hz</th><th>X (%)</th><th>Y (%)</th><th>Z (%)</th></tr></thead>
           <tbody>{a.modal.modes.map((mode, index) => <tr key={index}>
@@ -1339,6 +1345,17 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
           </tr>)}</tbody>
           <tfoot><tr><th colSpan={3}>มวลมีส่วนร่วมสะสม</th>{[0, 1, 2].map((q) => <td key={q} className="num">{fmt(a.modal!.modes.reduce((sum, mode) => sum + mode.massRatio[q], 0) * 100, 2)}</td>)}</tr></tfoot>
         </table>
+      </FloatWin>}
+      {forms.includes('spectrum') && <FloatWin title="Response Spectrum · มยผ. 1301/1302-61" centered onClose={() => closeForm('spectrum')} width={700}
+        footer={<button className="btn" onClick={configureSpectrum}>ตั้งค่าสเปกตรัม</button>}>
+        {a?.modal ? <ResponseSpectrumPanel model={model} modal={a.modal} seismic={params.seismic} units={units} /> : <>
+          <p>เลือกจำนวนโหมดใน Check Model แล้วรันวิเคราะห์โครง 3D เพื่อใช้คาบและรูปโหมดของโมเดลปัจจุบัน</p>
+          <button className="btn btn-primary" onClick={() => { closeForm('spectrum'); inspectModel(); }}>เปิด Check Model</button>
+        </>}
+      </FloatWin>}
+      {forms.includes('spectrumSettings') && <FloatWin title="ตั้งค่าสเปกตรัมแผ่นดินไหว" centered onClose={() => closeForm('spectrumSettings')} width={495}
+        footer={<button className="btn btn-primary" onClick={() => { closeForm('spectrumSettings'); showSpectrum(); }}>กลับไป Response Spectrum</button>}>
+        <SeismicFields p={params} set={set} spectrumOnly />
       </FloatWin>}
       {forms.includes('designCode') && <FloatWin title="ตั้งค่ามาตรฐานออกแบบ" onClose={() => closeForm('designCode')} width={410} x={130} y={120}
         footer={<button className="btn btn-primary" disabled={!a} onClick={startDesign}>รันออกแบบ</button>}>
@@ -1398,6 +1415,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
         {manual || imported ? <>
           <button className="btn" onClick={() => { closeForm('loads'); showMemberLoads(appliedMode, loadTarget); }}>กำหนดโหลดรายคานและพื้น</button>
           <button className="btn" onClick={() => { closeForm('loads'); openForm('loadDefinitions'); }}>กำหนด Load Case / Load Combination</button>
+          <button className="btn" onClick={() => { closeForm('loads'); configureSpectrum(); }}>ตั้งค่าสเปกตรัมแผ่นดินไหว</button>
           {manual && <SelectField label="ชุดรวมน้ำหนักตั้งต้น" value={params.combos ?? 'aci'} onChange={(preset) => set('combos', preset)} options={[
             { v: 'aci', l: 'ACI · 1.2D + 1.6L' }, { v: 'thai2566', l: 'กฎกระทรวง พ.ศ. 2566 · 1.4D + 1.7L' },
           ]} />}
