@@ -83,9 +83,10 @@ export function ColumnSection({ c, size = 170 }: { c: ColumnDesign; size?: numbe
 export function PMChart({ c, width = 300, height = 230 }: { c: ColumnDesign; width?: number; height?: number }) {
   const all: PMPoint[] = [...c.curve3, ...c.curve2];
   if (!all.length) return null;
-  const Mmax = Math.max(...all.map((p) => p.M), c.Mu3, c.Mu2, 1) * 1.1;
-  const Pmax = Math.max(...all.map((p) => p.P), c.Pu, 1) * 1.08;
-  const Pmin = Math.min(...all.map((p) => p.P), 0) * 1.08;
+  const demand = c.critical;
+  const Mmax = Math.max(...all.map((p) => p.M), demand?.M3 ?? 0, demand?.M2 ?? 0, 1) * 1.1;
+  const Pmax = Math.max(...all.map((p) => p.P), demand?.Pu ?? 0, 1) * 1.08;
+  const Pmin = Math.min(...all.map((p) => p.P), demand?.Pu ?? 0, 0) * 1.08;
   const L = 56, R = 10, T = 12, B = 30;
   const X = (m: number) => L + (m / Mmax) * (width - L - R);
   const Y = (p: number) => T + ((Pmax - p) / (Pmax - Pmin)) * (height - T - B);
@@ -98,7 +99,10 @@ export function PMChart({ c, width = 300, height = 230 }: { c: ColumnDesign; wid
       <line x1={L} x2={width - R} y1={Y(0)} y2={Y(0)} stroke="var(--line2)" />
       <path d={path(c.curve3)} fill="color-mix(in srgb, var(--acc) 10%, transparent)" stroke="var(--acc)" strokeWidth="1.8" />
       <path d={path(c.curve2)} fill="none" stroke="var(--general)" strokeWidth="1.4" strokeDasharray="5 3" />
-      <circle cx={X(Math.max(c.Mu3, c.Mu2))} cy={Y(c.Pu)} r="4.5" fill={c.ratio <= 1 ? 'var(--ok)' : 'var(--bad)'} stroke="var(--panel-solid)" strokeWidth="1.5" />
+      {demand && <g>
+        <circle cx={X(demand.M2)} cy={Y(demand.Pu)} r="5.5" fill="var(--panel-solid)" stroke="var(--general)" strokeWidth="2"><title>แรงจากชุดคุมรอบแกน 2</title></circle>
+        <circle cx={X(demand.M3)} cy={Y(demand.Pu)} r="3.5" fill="var(--acc)" stroke="var(--panel-solid)" strokeWidth="1"><title>แรงจากชุดคุมรอบแกน 3</title></circle>
+      </g>}
       <text x={(L + width - R) / 2} y={height - 8} textAnchor="middle" fontSize="10.5" fill="var(--mute)">φMn (kN·m)</text>
       <text x={10} y={(T + height - B) / 2} fontSize="10.5" fill="var(--mute)" transform={`rotate(-90 10 ${(T + height - B) / 2})`} textAnchor="middle">φPn (kN)</text>
       <g fontSize="10" fontFamily="var(--mono)">

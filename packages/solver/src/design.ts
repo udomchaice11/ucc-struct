@@ -12,8 +12,12 @@ const floor25 = (v: number) => Math.floor(v / 25) * 25;
 
 export interface Bars { n: number; d: number; layers: number; As: number; label: string }
 export type Status = 'ok' | 'warn' | 'fail';
-export const CONCRETE_DESIGN_CODES = { eit: 'วสท. วิธีกำลัง', aci: 'ACI 318-19' } as const;
+export const CONCRETE_DESIGN_CODES = { eit: 'วิธีกำลังเดิม (วสท.)', aci: 'ACI 318-19' } as const;
 export type ConcreteDesignCode = keyof typeof CONCRETE_DESIGN_CODES;
+export const CONCRETE_DESIGN_SCOPE: Record<ConcreteDesignCode, string> = {
+  eit: 'สูตรเดิมสำหรับโปรเจกต์ที่ตั้งค่า วสท. อยู่ระหว่างยืนยันฉบับและตรวจข้อกำหนดรายข้อ',
+  aci: 'ตรวจหน้าตัดตามขอบเขตที่แสดงในรายการคำนวณ รวมสูตรเฉือนทางเดียวของพื้นตามตาราง 22.5.5.1',
+};
 
 export function flexureAs(MukNm: number, b: number, d: number, fc: number, fy: number) {
   const Mu = Math.abs(MukNm) * 1e6;
@@ -179,6 +183,7 @@ export interface ColumnDesign {
   ratio: number; status: Status; notes: string[];
   curve3: PMPoint[]; curve2: PMPoint[];
   governing: string;
+  critical?: ColumnDemand & { phiM3: number; phiM2: number; compressionLimit: number; tensionLimit: number };
   mark?: string;
 }
 
@@ -251,9 +256,13 @@ export function mCapacity(pts: PMPoint[], Pu: number): number {
 
 const COLUMN_OPTIONS: [number, number][] = [[4, 16], [4, 20], [8, 16], [4, 25], [8, 20], [12, 16], [8, 25], [12, 20], [16, 20], [12, 25], [16, 25], [20, 25], [16, 28], [20, 28], [24, 28]];
 
-export interface ColumnDemand { Pu: number; M3: number; M2: number; name: string }
+export interface ColumnDemand {
+  Pu: number; M3: number; M2: number; name: string;
+  source?: { combo: string; member: string; station: number; order: 1 | 2 };
+}
 /** Section, materials and demands of one column (or a design group's members together). b, h mm. */
-export interface ColumnInput { id: string; b: number; h: number; fc: number; fy: number; fys: number; demands: ColumnDemand[]; Vu: number }
+export interface ColumnInput { id: string; b: number; h: number; fc: number; fy: number; fys: number; demands: ColumnDemand[]; Vu: number;
+  momentsIncludeMagnification?: boolean }
 
 export function columnDemands(model: Model, a: AnalysisResult, id: string): ColumnInput {
   const lk = lookup(model);
@@ -269,7 +278,9 @@ export function columnDemands(model: Model, a: AnalysisResult, id: string): Colu
     const r = a.combos[cb.id];
     if (!r) continue;
     const st: Stations = memberStations(model, r, id, 5, false);
-    for (const k of [0, st.s.length - 1]) demands.push({ Pu: -st.N[k], M3: Math.abs(st.M3[k]), M2: Math.abs(st.M2[k]), name: cb.name });
+    const order = a.secondOrder?.source === 'combo' && a.secondOrder.id === cb.id ? 2 : 1;
+    for (const k of [0, st.s.length - 1]) demands.push({ Pu: -st.N[k], M3: Math.abs(st.M3[k]), M2: Math.abs(st.M2[k]), name: cb.name,
+      source: { combo: cb.id, member: id, station: st.s[k], order } });
     Vu = Math.max(Vu, ...st.V2.map(Math.abs), ...st.V3.map(Math.abs));
   }
   return { id, b, h, fc, fy, fys, demands, Vu };
@@ -284,7 +295,7 @@ export function designColumnSection(inp: ColumnInput): ColumnDesign {
   const { id, b, h, fc, fy, fys, demands, Vu } = inp;
   const notes: string[] = [];
   const tieD = stirrupDia(fys);
-  type Choice = { bars: Bars; ratio: number; curve3: PMPoint[]; curve2: PMPoint[]; gov: string };
+  type Choice = { bars: Bars; ratio: number; curve3: PMPoint[]; curve2: PMPoint[]; critical?: ColumnDesign['critical'] };
   let chosen: Choice | null = null;
   let last: Choice | null = null;
   for (const [nt, db] of COLUMN_OPTIONS) {
@@ -296,24 +307,28 @@ export function designColumnSection(inp: ColumnInput): ColumnDesign {
     const lay = barLayout(b, h, nt, cc);
     const c3 = interaction(b, h, lay, area(db), fc, fy);
     const c2 = interaction(h, b, lay.map(([x, y]) => [y, x]), area(db), fc, fy);
-    let worst = 0, gov = '';
+    let worst = 0;
+    let critical: ColumnDesign['critical'];
     for (const dm of demands) {
+      const phiM3 = mCapacity(c3.pts, dm.Pu), phiM2 = mCapacity(c2.pts, dm.Pu);
       let r: number;
       if (dm.Pu > c3.Pmax) r = dm.Pu / c3.Pmax;
       else if (dm.Pu < c3.Pt) r = dm.Pu / c3.Pt;
       else {
-        const m3 = mCapacity(c3.pts, dm.Pu), m2 = mCapacity(c2.pts, dm.Pu);
-        r = (m3 > 0 ? dm.M3 / m3 : dm.M3 > 0 ? 9 : 0) + (m2 > 0 ? dm.M2 / m2 : dm.M2 > 0 ? 9 : 0);
+        r = (phiM3 > 0 ? dm.M3 / phiM3 : dm.M3 > 0 ? 9 : 0) + (phiM2 > 0 ? dm.M2 / phiM2 : dm.M2 > 0 ? 9 : 0);
         r = Math.max(r, dm.Pu / c3.Pmax);
       }
-      if (r > worst) { worst = r; gov = dm.name; }
+      if (!critical || r > worst) {
+        worst = r;
+        critical = { ...dm, phiM3, phiM2, compressionLimit: c3.Pmax, tensionLimit: c3.Pt };
+      }
     }
-    last = { bars: { n: nt, d: db, layers: 1, As, label: `${nt}-DB${db}` }, ratio: worst, curve3: c3.pts, curve2: c2.pts, gov };
+    last = { bars: { n: nt, d: db, layers: 1, As, label: `${nt}-DB${db}` }, ratio: worst, curve3: c3.pts, curve2: c2.pts, critical };
     if (worst <= 1) { chosen = last; break; }
   }
   let status: Status = 'ok';
   if (!chosen) {
-    chosen = last ?? { bars: { n: 4, d: 16, layers: 1, As: 4 * area(16), label: '4-DB16' }, ratio: 9, curve3: [], curve2: [], gov: '' };
+    chosen = last ?? { bars: { n: 4, d: 16, layers: 1, As: 4 * area(16), label: '4-DB16' }, ratio: 9, curve3: [], curve2: [] };
     status = 'fail';
     notes.push('เหล็กยืนเกิน 6% แล้วยังไม่พอ ต้องขยายหน้าตัดเสา');
   }
@@ -323,13 +338,16 @@ export function designColumnSection(inp: ColumnInput): ColumnDesign {
   const Vc = 0.17 * (1 + (Pmin * 1000) / (14 * b * h)) * Math.sqrt(fc) * Math.min(b, h) * dcol;
   const phiVn = (0.75 * (Vc + (2 * area(tieD) * fys * dcol) / s)) / 1000;
   if (Vu > phiVn) { status = 'fail'; notes.push(`แรงเฉือน ${Vu.toFixed(1)} kN เกินกำลัง ${phiVn.toFixed(1)} kN ต้องลดระยะเหล็กปลอก`); }
-  notes.push('ยังไม่รวมผลความชะลูด (slenderness) และใช้ Bresler แบบเส้นตรง (α = 1) ซึ่งอนุรักษ์');
+  notes.push('ปฏิสัมพันธ์แรงแกนกับการดัดสองแกนใช้สมการแบบเส้นตรง (α = 1)');
+  if (!inp.momentsIncludeMagnification && demands.some((demand) => demand.source?.order !== 2)) {
+    notes.push('ผลจากชุดแรงอันดับหนึ่งยังต้องตรวจความชะลูดและเลือกวิธีพิจารณาผลอันดับสอง');
+  }
   const worst = demands.reduce((p, q) => (q.Pu > p.Pu ? q : p), demands[0] ?? { Pu: 0, M3: 0, M2: 0, name: '' });
   if (status === 'ok' && chosen.ratio > 1) status = 'fail';
   return {
     id, b, h, Pu: worst.Pu, Mu3: Math.max(...demands.map((d) => d.M3)), Mu2: Math.max(...demands.map((d) => d.M2)), Vu,
     bars: chosen.bars, rho: chosen.bars.As / (b * h), tie: stirrupName(fys), s, ratio: chosen.ratio, status, notes,
-    curve3: chosen.curve3, curve2: chosen.curve2, governing: chosen.gov,
+    curve3: chosen.curve3, curve2: chosen.curve2, governing: chosen.critical?.name ?? '', critical: chosen.critical,
   };
 }
 

@@ -4,7 +4,7 @@ import {
   PanelTop, Pencil, Play, Redo2, Ruler, Save, Scissors, Sparkles, Square, SquareDashed, SquareStack, Sun, Trash2, Undo2, Unlink, Upload, Wand2, X,
 } from 'lucide-react';
 import {
-  applyOps, memberExtreme, memberStations, CONCRETE_DESIGN_CODES, defaultBuilding, designAll, emptyBuilding, canMeshSlab, findBay, findSlabGridBay, floorModel, generateBuilding, io, normalizeParams, panelEdgeLoads,
+  applyOps, memberExtreme, memberStations, CONCRETE_DESIGN_CODES, CONCRETE_DESIGN_SCOPE, defaultBuilding, designAll, emptyBuilding, canMeshSlab, findBay, findSlabGridBay, floorModel, generateBuilding, io, normalizeParams, panelEdgeLoads,
   type AnalysisLocation, type BeamDesign, type BuildingParams, type FloorShellCut, type LinearSolver, type ConcreteDesignCode, type DesignSummary, type Model, type Op, type Status,
 } from '@udomstr/solver';
 import { api, type Backend, type User } from '../api';
@@ -1452,7 +1452,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
         }} options={[{ v: 'eit', l: CONCRETE_DESIGN_CODES.eit }, { v: 'aci', l: CONCRETE_DESIGN_CODES.aci }]} />
         {hasShell && <p>รุ่นนี้แสดงผลวิเคราะห์ Shell การตรวจหน้าตัดและเหล็กเสริมอยู่ในเฟส 3</p>}
         {a && !hasShell && !designReady && <p className="warn">เลือกกรณีโหลดของชุดออกแบบให้ครบใน Analyze › เลือก Load Cases ที่จะรัน</p>}
-        <p className="dim">ใช้ชุดรวมน้ำหนักของโมเดล การตรวจแรงเฉือนพื้นทางเดียวแบบ ACI 318-19 ใช้ผลของขนาดและอัตราส่วนเหล็กเสริม</p>
+        <p className="dim">{CONCRETE_DESIGN_SCOPE[designCode]} · ใช้ชุดรวมน้ำหนักของโมเดล</p>
       </FloatWin>}
       {forms.includes('massSource') && <FloatWin title="Mass Source" onClose={() => closeForm('massSource')} x={100} y={108} width={510}>
         <MassSourceForm model={full} onApply={(factors) => addOp({ op: 'massSource', factors })} />

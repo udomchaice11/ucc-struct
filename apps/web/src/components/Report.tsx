@@ -1,7 +1,7 @@
 import { Fragment } from 'react';
 import { Printer, X } from 'lucide-react';
 import {
-  CONCRETE_DESIGN_CODES, flexureAs, memberLength, phiMn,
+  CONCRETE_DESIGN_CODES, CONCRETE_DESIGN_SCOPE, flexureAs, memberLength, phiMn,
   type AnalysisResult, type BeamDesign, type BuildingParams, type ColumnDesign, type DesignSummary, type FootingDesign, type LoadResult, type Model, type Op, type Status,
 } from '@udomstr/solver';
 import { fmt, ratioText } from '../lib/format';
@@ -73,10 +73,17 @@ Vc = 0.17 √f'c b d = ${fmt(Vc, 2)} kN
 }
 
 export function ColumnCalc({ c }: { c: ColumnDesign }) {
+  const demand = c.critical;
+  const source = demand?.source;
+  const line = demand ? [
+    `ชุดโหลด ${source?.combo ?? demand.name}${source ? ` · เสา ${source.member} · x = ${fmt(source.station, 3)} m · ผลอันดับ ${source.order}` : ''}`,
+    `Pu = ${fmt(demand.Pu, 1)} kN · Mu3 = ${fmt(demand.M3, 2)} kN·m · Mu2 = ${fmt(demand.M2, 2)} kN·m`,
+    `φPn ช่วง ${fmt(demand.tensionLimit, 1)} ถึง ${fmt(demand.compressionLimit, 1)} kN · ที่ Pu, φMn3 = ${fmt(demand.phiM3, 2)} kN·m และ φMn2 = ${fmt(demand.phiM2, 2)} kN·m`,
+  ].join('\n') : 'ไม่มีชุดแรงควบคุมสำหรับหน้าตัดนี้';
   return (
     <div className="eq">{`b × h = ${c.b} × ${c.h} mm ;  เหล็กยืน ${c.bars.label} ;  As = ${fmt(c.bars.As, 0)} mm² ;  ρ = ${fmt(c.rho * 100, 2)}% (1%–6%)
-แรงวิกฤต (${c.governing}):  Pu = ${fmt(c.Pu, 1)} kN ;  Mu3 = ${fmt(c.Mu3, 2)} kN·m ;  Mu2 = ${fmt(c.Mu2, 2)} kN·m
-ตรวจสองแกนแบบ Bresler เส้นตรง:  Mu3/φMn3 + Mu2/φMn2 ≤ 1.0  →  อัตราส่วน = ${fmt(c.ratio, 3)}  ${c.ratio <= 1 ? '✓' : '✗'}
+${line}
+อัตราส่วนควบคุม = ${fmt(c.ratio, 3)} · ตรวจแรงแกนและปฏิสัมพันธ์แบบเส้นตรง Mu3/φMn3 + Mu2/φMn2 ${c.ratio <= 1 ? '≤ 1.0' : '> 1.0'}
 เหล็กปลอก ${c.tie} @ ${c.s} mm = min(16db, 48dt, ด้านแคบ)`}</div>
   );
 }
@@ -157,7 +164,7 @@ export default function Report({ model, params, a, ds, ops, warnings, engineer, 
             <tr><th>ระบบโครงสร้าง</th><td>โครงข้อแข็ง คสล. {params.storyHeights.length} ชั้น {params.diaphragm ? '· พื้นเป็น rigid diaphragm' : ''}</td></tr>
             <tr><th>วิธีวิเคราะห์</th><td>Direct stiffness {model.analysis?.dim ?? '3D'} · {solverLabel} · {a.stats.equations} สมการ</td></tr>
             {a.secondOrder && <tr><th>การวิเคราะห์อันดับสอง</th><td>{a.secondOrder.source === 'combo' ? 'Load Combination' : 'Load Case'} {a.secondOrder.id} · ลู่เข้าที่รอบ {a.secondOrder.iterations}</td></tr>}
-            <tr><th>มาตรฐานออกแบบที่เลือก</th><td>{CONCRETE_DESIGN_CODES[ds.code]} · ตรวจเบื้องต้นตามขอบเขตของโปรแกรม</td></tr>
+            <tr><th>มาตรฐานออกแบบที่เลือก</th><td>{CONCRETE_DESIGN_CODES[ds.code]} · {CONCRETE_DESIGN_SCOPE[ds.code]}</td></tr>
             <tr><th>หน่วย</th><td>kN, m, kN·m · หน้าตัดและเหล็กเสริม mm</td></tr>
           </tbody>
         </table>
@@ -317,8 +324,10 @@ export default function Report({ model, params, a, ds, ops, warnings, engineer, 
           {critCol.notes.map((n) => <p key={n} style={{ color: '#5a6b80' }}>{n}</p>)}
           <h3>ตารางเสาทั้งหมด</h3>
           <table>
-            <thead><tr><th>เสา</th><th className="r">b×h</th><th className="r">Pu</th><th className="r">Mu3</th><th className="r">Mu2</th><th>เหล็กยืน</th><th className="r">ρ %</th><th>ปลอก</th><th className="r">อัตราส่วน</th></tr></thead>
-            <tbody>{ds.columns.map((c) => <tr key={c.id}><td>{c.id}</td><td className="r">{c.b}×{c.h}</td><td className="r">{fmt(c.Pu, 0)}</td><td className="r">{fmt(c.Mu3, 1)}</td><td className="r">{fmt(c.Mu2, 1)}</td><td>{c.bars.label}</td><td className="r">{fmt(c.rho * 100, 2)}</td><td>{c.tie}@{c.s}</td><td className={`r ${ST[c.status][1]}`}>{ratioText(c.ratio)}</td></tr>)}</tbody>
+            <thead><tr><th>เสา</th><th className="r">b×h</th><th>ชุดคุม</th><th className="r">Pu (kN)</th><th className="r">Mu3 (kN·m)</th><th className="r">Mu2 (kN·m)</th><th>เหล็กยืน</th><th className="r">ρ %</th><th>ปลอก</th><th className="r">อัตราส่วน</th></tr></thead>
+            <tbody>{ds.columns.map((c) => <tr key={c.id}><td>{c.id}</td><td className="r">{c.b}×{c.h}</td><td>{c.critical?.source?.combo ?? '–'}</td>
+              <td className="r">{c.critical ? fmt(c.critical.Pu, 0) : '–'}</td><td className="r">{c.critical ? fmt(c.critical.M3, 1) : '–'}</td><td className="r">{c.critical ? fmt(c.critical.M2, 1) : '–'}</td>
+              <td>{c.bars.label}</td><td className="r">{fmt(c.rho * 100, 2)}</td><td>{c.tie}@{c.s}</td><td className={`r ${ST[c.status][1]}`}>{ratioText(c.ratio)}</td></tr>)}</tbody>
           </table>
         </section>
       )}

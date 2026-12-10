@@ -202,7 +202,11 @@ export default function Inspector({ model, analysisModel = model, onRename, onLo
           </div>
           <ColumnSection c={cd} size={150} />
           <PMChart c={cd} />
-          <span className="dim" style={{ fontSize: 12.5 }}>Pu {fmt(cd.Pu, 0)} kN · Mu3 {fmt(cd.Mu3, 1)} · Mu2 {fmt(cd.Mu2, 1)} kN·m · {cd.governing}</span>
+          {cd.critical && <span className="dim" style={{ fontSize: 12.5 }}>
+            Pu {fmt(cd.critical.Pu, 0)} kN · Mu3 {fmt(cd.critical.M3, 1)} · Mu2 {fmt(cd.critical.M2, 1)} kN·m
+            {' · '}{cd.critical.source?.combo ?? cd.governing}
+            {cd.critical.source && ` · ${cd.critical.source.member} · x ${fmt(cd.critical.source.station, 2)} m`}
+          </span>}
         </div>
       )}
 

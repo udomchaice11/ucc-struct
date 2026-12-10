@@ -7,7 +7,7 @@ export { memberStations, memberSectionForces, memberExtreme, memberStress, type 
 export { generateBuilding, defaultBuilding, emptyBuilding, normalizeParams, rectSection, teeSection, sectionName, type BuildingParams, type SlabType } from './generate';
 export { applyOps, autoGroups, floorModel, splitMember, memberLength, stairLoads, type Op, type ReleaseDof } from './ops';
 export {
-  designAll, designBeam, designColumn, designSlab, designFooting, flexureAs, phiMn, interaction, mCapacity, chooseBars, beta1, CONCRETE_DESIGN_CODES,
+  designAll, designBeam, designColumn, designSlab, designFooting, flexureAs, phiMn, interaction, mCapacity, chooseBars, beta1, CONCRETE_DESIGN_CODES, CONCRETE_DESIGN_SCOPE,
   designBeamSection, designColumnSection, designFootingSection, beamDemands, columnDemands,
   type DesignSummary, type BeamCheck, type BeamDesign, type ColumnDesign, type SlabDesign, type FootingDesign, type Bars, type Status, type PMPoint,
   type BeamInput, type ColumnInput, type ColumnDemand, type DesignGroupResult, type ConcreteDesignCode,
@@ -20,6 +20,7 @@ export { designPrecastWall, cutPanels, defaultPrecastWall, designStair, defaultS
 export * from './thai';
 export * from './responseSpectrum';
 export { dptSeismicReview, dptAllowableDrift, dptInputForBuilding, dptStabilityCoefficient, DPT_DRIFT_SYSTEMS, type DptDriftSystem } from './dptDesign';
+export { nonswayColumnMagnification, type NonswayColumnLengths } from './columnMagnification';
 export * from './seismicRegulation';
 export * from './windCfd';
 export { findBay, findSlabGridBay, panelEdgeLoads, slabLoadForCase, unsupportedSlabEdges, type Bay } from './slabs';

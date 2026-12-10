@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { ArrowLeft, Columns3, Copy, FileText, Layers, Plus, Printer, RectangleHorizontal, Square, Trash2, X } from 'lucide-react';
 import {
+  CONCRETE_DESIGN_CODES, CONCRETE_DESIGN_SCOPE,
   defaultMat, defaultPileCap, designMat, designPileCap, type MatInput, type MatResult, type PileCapInput, type PileCapResult,
-  defaultPrecastWall, defaultStair, designBeamSection, designColumnSection, designFootingSection, designPrecastWall, designSlab, designStair,
-  type BeamDesign, type BeamInput, type ColumnDesign, type FootingDesign, type Model, type PrecastWallInput, type PrecastWallResult, type SlabDesign,
-  type SlabPanel, type StairInput, type StairResult,
+  defaultPrecastWall, defaultStair, designBeamSection, designColumnSection, designFootingSection, designPrecastWall, designSlab, designStair, nonswayColumnMagnification,
+  type BeamDesign, type BeamInput, type ColumnDesign, type ConcreteDesignCode, type FootingDesign, type Model, type PrecastWallInput, type PrecastWallResult, type SlabDesign,
+  type NonswayColumnLengths, type SlabPanel, type StairInput, type StairResult,
 } from '@udomstr/solver';
 import { Glyph, Logo } from '../components/Brand';
 import { NumField, SelectField, STEEL_GRADES, Toggle } from '../components/Fields';
@@ -15,7 +16,7 @@ import { MatPlan, PileCapPlan } from '../components/FoundationViews';
 import { fmt, ratioText } from '../lib/format';
 
 type Kind = 'beam' | 'column' | 'slab' | 'footing' | 'pilecap' | 'mat' | 'stair' | 'wall';
-interface ColIn { b: number; h: number; fc: number; fy: number; fys: number; Pu: number; Mu3: number; Mu2: number; Vu: number }
+interface ColIn { b: number; h: number; fc: number; fy: number; fys: number; Pu: number; Mu3: number; Mu2: number; Vu: number; nonsway?: NonswayColumnLengths }
 interface FootIn { c: number; Ps: number; Pu: number; qa: number; fc: number; fy: number }
 interface SlabIn { lx: number; ly: number; t: number; type: SlabPanel['type']; dead: number; live: number; cont: [boolean, boolean, boolean, boolean]; fc: number; fy: number }
 type DM =
@@ -45,16 +46,26 @@ function blank(kind: Kind, name: string, d: { fc: number; fy: number; fys: numbe
   }
 }
 
-type Out = { beam?: BeamDesign; column?: ColumnDesign; footing?: FootingDesign; slab?: SlabDesign; stair?: StairResult; wall?: PrecastWallResult; pilecap?: PileCapResult; mat?: MatResult };
-function compute(m: DM): Out {
+type Out = { beam?: BeamDesign; column?: ColumnDesign; magnification?: ReturnType<typeof nonswayColumnMagnification>;
+  footing?: FootingDesign; slab?: SlabDesign; stair?: StairResult; wall?: PrecastWallResult; pilecap?: PileCapResult; mat?: MatResult };
+function compute(m: DM, code: ConcreteDesignCode): Out {
   switch (m.kind) {
     case 'beam': return { beam: designBeamSection({ ...m.input, id: m.name }) };
-    case 'column': { const i = m.input; return { column: designColumnSection({ id: m.name, b: i.b, h: i.h, fc: i.fc, fy: i.fy, fys: i.fys, Vu: i.Vu, demands: [{ Pu: i.Pu, M3: i.Mu3, M2: i.Mu2, name: 'ค่าที่ป้อน' }] }) }; }
+    case 'column': {
+      const i = m.input;
+      const magnification = i.nonsway ? nonswayColumnMagnification({ ...i, ...i.nonsway, Ec: 4700 * Math.sqrt(i.fc) }) : undefined;
+      if (i.nonsway && (!magnification || [magnification.axis2, magnification.axis3].some((axis) => axis.status === 'unstable' || axis.status === 'above-limit'))) return { magnification };
+      const column = designColumnSection({ id: m.name, b: i.b, h: i.h, fc: i.fc, fy: i.fy, fys: i.fys, Vu: i.Vu, momentsIncludeMagnification: !!magnification,
+        demands: [{ Pu: i.Pu, M3: magnification?.axis3.moment ?? i.Mu3, M2: magnification?.axis2.moment ?? i.Mu2,
+          name: magnification ? 'แรงที่ใช้หลังตรวจความชะลูดทั้งสองแกน' : 'ค่าที่ป้อน' }],
+      });
+      return { column, magnification };
+    }
     case 'footing': return { footing: designFootingSection({ node: m.name, ...m.input }) };
     case 'slab': {
       const i = m.input;
       const fake = { materials: [{ fc: i.fc, fy: i.fy }], sections: [{ id: 'BEAM', shape: { kind: 'rect', b: 0.3, h: 0.6 } }] } as unknown as Model;
-      return { slab: designSlab(fake, { id: m.name, story: '', x0: 0, y0: 0, x1: i.lx, y1: i.ly, z: 0, type: i.type, thickness: i.t, dead: i.dead, live: i.live, continuous: i.cont }) };
+      return { slab: designSlab(fake, { id: m.name, story: '', x0: 0, y0: 0, x1: i.lx, y1: i.ly, z: 0, type: i.type, thickness: i.t, dead: i.dead, live: i.live, continuous: i.cont }, code) };
     }
     case 'stair': return { stair: designStair({ ...m.input, name: m.name }) };
     case 'wall': return { wall: designPrecastWall({ ...m.input, name: m.name }) };
@@ -62,7 +73,7 @@ function compute(m: DM): Out {
     case 'mat': return { mat: designMat({ ...m.input, id: m.name }) };
   }
 }
-const statusOf = (o: Out) => (o.beam ?? o.column ?? o.footing ?? o.slab ?? o.stair ?? o.wall ?? o.pilecap ?? o.mat)?.status ?? 'ok';
+const statusOf = (o: Out) => (o.beam ?? o.column ?? o.footing ?? o.slab ?? o.stair ?? o.wall ?? o.pilecap ?? o.mat)?.status ?? 'fail';
 const STC = { ok: 'ok', warn: 'warn', fail: 'bad' } as const;
 const STT = { ok: 'ผ่าน', warn: 'ตรวจเพิ่ม', fail: 'ไม่ผ่าน' } as const;
 
@@ -104,6 +115,19 @@ function Inputs({ m, set }: { m: DM; set: (m: DM) => void }) {
         <NumField label="Mu3 (รอบแกนหลัก)" unit="kN·m" value={i.Mu3} min={0} max={1e5} onChange={(v) => up({ Mu3: v })} />
         <NumField label="Mu2 (รอบแกนรอง)" unit="kN·m" value={i.Mu2} min={0} max={1e5} onChange={(v) => up({ Mu2: v })} />
       </div>
+      <Toggle label="ตรวจความชะลูดเสาในโครงข้อแข็งไร้การเคลื่อนข้าง · ACI 318-19" checked={!!i.nonsway}
+        onChange={(enabled) => up({ nonsway: enabled ? { length2: 3, length3: 3, k2: 1, k3: 1, sustained: 1 } : undefined })} />
+      {i.nonsway && <>
+        <p className="dim">ใช้ Pu และโมเมนต์อันดับหนึ่งจากชุดโหลดเดียวกัน ระบุ k และความยาวไร้ค้ำยันของแต่ละแกน</p>
+        <div style={g2}>
+          <NumField label="ความยาวไร้ค้ำยัน ℓu2" unit="m" value={i.nonsway.length2} min={0.1} max={100} onChange={(length2) => up({ nonsway: { ...i.nonsway!, length2 } })} />
+          <NumField label="ตัวคูณความยาว k2" value={i.nonsway.k2} min={0.1} max={10} onChange={(k2) => up({ nonsway: { ...i.nonsway!, k2 } })} />
+          <NumField label="ความยาวไร้ค้ำยัน ℓu3" unit="m" value={i.nonsway.length3} min={0.1} max={100} onChange={(length3) => up({ nonsway: { ...i.nonsway!, length3 } })} />
+          <NumField label="ตัวคูณความยาว k3" value={i.nonsway.k3} min={0.1} max={10} onChange={(k3) => up({ nonsway: { ...i.nonsway!, k3 } })} />
+        </div>
+        <NumField label="สัดส่วนแรงอัดค้าง βdns" value={i.nonsway.sustained} min={0} max={1}
+          onChange={(sustained) => up({ nonsway: { ...i.nonsway!, sustained } })} />
+      </>}
     </>); }
     case 'footing': { const i = m.input; return (<>
       <NumField label="ขนาดเสา c" unit="mm" value={i.c} min={150} max={2000} onChange={(v) => up({ c: v })} />
@@ -220,15 +244,41 @@ function Inputs({ m, set }: { m: DM; set: (m: DM) => void }) {
   }
 }
 
+function ColumnMagnificationTable({ input, result }: { input: ColIn; result: Out['magnification'] }) {
+  if (!result) return <p role="alert" className="err">ตรวจขนาดหน้าตัด ความยาวไร้ค้ำยัน k และสัดส่วนแรงอัดค้าง</p>;
+  const status = { waived: input.Pu <= 0 ? 'Pu ≤ 0' : 'kℓu/r ≤ 22', magnified: 'ใช้โมเมนต์ออกแบบ',
+    unstable: 'Pu ≥ 0.75Pc', 'above-limit': 'δ > 1.40 · ต้องปรับแบบ' };
+  const value = (number?: number) => number === undefined ? '–' : fmt(number, 2);
+  return <section>
+    <h3>การขยายโมเมนต์เสา · ACI 318-19</h3>
+    <p className="dim">Ec = 4,700√f'c · EIeff = 0.4 EcIg/(1 + βdns) · Pc = π²EIeff/(kℓu)² · δ = max(1, Cm/(1 − Pu/(0.75Pc))) ใช้ Cm = 1</p>
+    <p className="dim">Pu {fmt(input.Pu, 2)} kN · βdns {fmt(input.nonsway?.sustained ?? 1, 2)} · Mmin = Pu(15 + 0.03d) เมื่อ d เป็นความลึกเต็มหน้าตัดในทิศที่ตรวจ หน่วย mm</p>
+    <table className="table" aria-label="ขยายโมเมนต์เสาทั้งสองแกน">
+      <thead><tr><th>แกน</th><th>kℓu/r</th><th>EIeff (kN·m²)</th><th>Pc (kN)</th><th>Mu (kN·m)</th><th>Mmin (kN·m)</th><th>δ</th><th>โมเมนต์หลังขยาย (kN·m)</th><th>ผลตรวจ</th></tr></thead>
+      <tbody>{([['2', result.axis2], ['3', result.axis3]] as const).map(([name, axis]) => <tr key={name}>
+        <th scope="row">{name}</th><td>{value(axis.slenderness)}</td><td>{value(axis.EI / 1e9)}</td><td>{value(axis.Pc)}</td>
+        <td>{value(axis.firstOrderMoment)}</td><td>{value(axis.minimum)}</td><td>{value(axis.factor)}</td><td>{value(axis.moment)}</td>
+        <td className={axis.status === 'unstable' || axis.status === 'above-limit' ? 'err' : undefined}>{status[axis.status]}</td>
+      </tr>)}</tbody>
+    </table>
+  </section>;
+}
+
 function Results({ m, o, panel, setPanel }: { m: DM; o: Out; panel: string | null; setPanel: (id: string | null) => void }) {
   if (o.beam) { const d = o.beam, i = (m as Extract<DM, { kind: 'beam' }>).input; return (<>
     <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 2fr', gap: 8, alignItems: 'center' }}><BeamSection d={d} at="support" /><BeamSection d={d} at="mid" /><BeamElevation d={d} /></div>
     <div className="page" style={{ width: '100%', minHeight: 0, margin: 0, padding: 16, boxShadow: 'none', border: '1px solid var(--line)' }}><BeamCalc d={d} fc={i.fc} fy={i.fy} fys={i.fys} /></div>
   </>); }
-  if (o.column) { const c = o.column; return (<>
-    <div style={{ display: 'grid', gridTemplateColumns: '1fr 2fr', gap: 8, alignItems: 'center' }}><ColumnSection c={c} /><PMChart c={c} /></div>
-    <div className="page" style={{ width: '100%', minHeight: 0, margin: 0, padding: 16, boxShadow: 'none', border: '1px solid var(--line)' }}><ColumnCalc c={c} /></div>
-  </>); }
+  if (m.kind === 'column') {
+    const c = o.column;
+    return <>
+      {m.input.nonsway && <ColumnMagnificationTable input={m.input} result={o.magnification} />}
+      {c && <>
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 2fr', gap: 8, alignItems: 'center' }}><ColumnSection c={c} /><PMChart c={c} /></div>
+        <div className="page" style={{ width: '100%', minHeight: 0, margin: 0, padding: 16, boxShadow: 'none', border: '1px solid var(--line)' }}><ColumnCalc c={c} /></div>
+      </>}
+    </>;
+  }
   if (o.footing) { const f = o.footing, i = (m as Extract<DM, { kind: 'footing' }>).input; return (<>
     <div style={{ display: 'grid', gridTemplateColumns: '1fr 2fr', gap: 8, alignItems: 'center' }}><FootingPlan f={f} />
       <div className="page" style={{ width: '100%', minHeight: 0, margin: 0, padding: 16, boxShadow: 'none', border: '1px solid var(--line)' }}><FootingCalc f={f} qa={i.qa} /></div></div>
@@ -324,7 +374,7 @@ export default function DesignModule({ onBack, start }: { onBack: () => void; st
   const [sel, setSel] = useState<string | null>(null);
   const [newKind, setNewKind] = useState<Kind>(start ?? 'beam');
   const [newName, setNewName] = useState('');
-  const [opts, setOpts] = useState({ code: 'eit', fc: 24, fy: 390, fys: 235 });
+  const [opts, setOpts] = useState<{ code: ConcreteDesignCode; fc: number; fy: number; fys: number }>({ code: 'eit', fc: 24, fy: 390, fys: 235 });
   const [table, setTable] = useState<'beam' | 'column' | null>(null);
   const [panel, setPanel] = useState<string | null>(null);
   const [report, setReport] = useState(false);
@@ -349,7 +399,7 @@ export default function DesignModule({ onBack, start }: { onBack: () => void; st
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [start]);
 
-  const out = useMemo(() => new Map(members.map((m) => { try { return [m.id, compute(m)] as const; } catch { return [m.id, {} as Out] as const; } })), [members]);
+  const out = useMemo(() => new Map(members.map((m) => { try { return [m.id, compute(m, opts.code)] as const; } catch { return [m.id, {} as Out] as const; } })), [members, opts.code]);
   const cur = members.find((m) => m.id === sel) ?? null;
   const add = (kind: Kind) => {
     const prefix = { beam: 'B', column: 'C', slab: 'S', footing: 'F', pilecap: 'PC', mat: 'MAT', stair: 'ST', wall: 'W' }[kind];
@@ -366,7 +416,7 @@ export default function DesignModule({ onBack, start }: { onBack: () => void; st
     <div style={{ position: 'fixed', inset: 0, display: 'grid', gridTemplateRows: '34px 96px 1fr', background: 'var(--bg)', minWidth: 760 }}>
       <div className="titlebar">
         <button className="btn" style={{ height: 28 }} onClick={onBack}><ArrowLeft size={14} />กลับ</button>
-        <Logo size={20} /><strong style={{ fontFamily: 'var(--display)' }}>UCC Design</strong><span className="mute">ออกแบบรายชิ้นส่วน · {opts.code === 'eit' ? 'วสท. วิธีกำลัง' : 'ACI 318-19'}</span>
+        <Logo size={20} /><strong style={{ fontFamily: 'var(--display)' }}>UCC Design</strong><span className="mute">ออกแบบรายชิ้นส่วน · {CONCRETE_DESIGN_CODES[opts.code]}</span>
         <span style={{ flex: 1 }} />
         <span className="dim" style={{ fontSize: 12 }}>เก็บรายการในเบราว์เซอร์นี้</span>
       </div>
@@ -402,7 +452,9 @@ export default function DesignModule({ onBack, start }: { onBack: () => void; st
             <details open style={{ marginTop: 6 }}>
               <summary style={{ cursor: 'pointer' }}>Option</summary>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: '8px 0 4px 12px' }}>
-                <SelectField label="Design Code" value={opts.code} options={[{ v: 'eit', l: 'วสท. วิธีกำลัง' }, { v: 'aci', l: 'ACI 318-19' }]} onChange={(v) => setOpts({ ...opts, code: v })} />
+                <SelectField<ConcreteDesignCode> label="Design Code" value={opts.code} options={[{ v: 'eit', l: CONCRETE_DESIGN_CODES.eit }, { v: 'aci', l: CONCRETE_DESIGN_CODES.aci }]}
+                  onChange={(v) => setOpts({ ...opts, code: v })} />
+                <span className="dim">{CONCRETE_DESIGN_SCOPE[opts.code]}</span>
                 <NumField label="f'c เริ่มต้น" unit="MPa" value={opts.fc} min={15} max={80} onChange={(v) => setOpts({ ...opts, fc: v })} />
                 <SelectField label="Rebar fy เริ่มต้น" value={opts.fy} options={STEEL_GRADES} onChange={(v) => setOpts({ ...opts, fy: v })} />
                 <SelectField label="Stirrup fys เริ่มต้น" value={opts.fys} options={STEEL_GRADES} onChange={(v) => setOpts({ ...opts, fys: v })} />
@@ -490,7 +542,7 @@ export default function DesignModule({ onBack, start }: { onBack: () => void; st
             return (
               <section key={m.id} className="page">
                 <h2>{KIND_TH[m.kind]} {m.name} · <span className={st === 'ok' ? 'pass' : st === 'warn' ? 'warn' : 'fail'}>{STT[st]}</span></h2>
-                <p style={{ color: '#5a6b80' }}>มาตรฐาน: {opts.code === 'eit' ? 'วสท. วิธีกำลัง (ACI 318 เป็นพื้นฐาน)' : 'ACI 318-19'} · หน่วย kN, m, mm</p>
+                <p style={{ color: '#5a6b80' }}>{CONCRETE_DESIGN_CODES[opts.code]} · {CONCRETE_DESIGN_SCOPE[opts.code]} · หน่วย kN, m, mm</p>
                 <Results m={m} o={o} panel={null} setPanel={() => undefined} />
               </section>
             );
