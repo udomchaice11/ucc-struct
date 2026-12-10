@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { responseSpectrumFramePeaks, thaiResponseSpectrum, type AccidentalTorsionCase, type AnalysisResult, type BuildingParams, type ModalResult, type Model, type SpectrumCombination, type SpectrumResult, type ThaiSeismicInput } from '@udomstr/solver';
+import { dptInputForBuilding, responseSpectrumFramePeaks, thaiResponseSpectrum, type AccidentalTorsionCase, type AnalysisResult, type BuildingParams, type ModalResult, type Model, type SpectrumCombination, type SpectrumResult } from '@udomstr/solver';
 import { fmt } from '../lib/format';
 import { UNIT_SYS, type UnitSys } from '../lib/units';
 import { Seg, SelectField } from './Fields';
@@ -17,11 +17,7 @@ export default function ResponseSpectrumPanel({ model, modal, eccentricModal, se
   const [referenceModes, setReferenceModes] = useState<Partial<Record<'X' | 'Y', number>>>({});
   const selectedScenario = eccentricModal ? massScenario : 'center';
   const activeModal = selectedScenario === 'center' ? modal : eccentricModal![selectedScenario];
-  const input = useMemo((): ThaiSeismicInput => ({
-    Ss: seismic.Ss ?? 0.3, S1: seismic.S1 ?? 0.1, site: seismic.site ?? 'D',
-    Ie: seismic.Ie ?? 1, system: seismic.system ?? 'rc-imf',
-    sds: seismic.sds, sd1: seismic.sd1, basinZone: seismic.basinZone, basinDamping: seismic.basinDamping,
-  }), [seismic]);
+  const input = useMemo(() => dptInputForBuilding(seismic), [seismic]);
   const result = useMemo(() => {
     if (seismic.method !== 'thai') return { message: 'เลือก มยผ. 1301/1302-61 ในหน้าตั้งค่าสเปกตรัมและระบุข้อมูลที่ตั้งอาคาร' };
     try {

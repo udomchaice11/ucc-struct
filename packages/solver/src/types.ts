@@ -288,7 +288,7 @@ export interface ModelMeta {
       Ss?: number; S1?: number; site?: string; SDS?: number; SD1?: number; Fa?: number; Fv?: number; T?: number; Sa?: number; R?: number; Ie?: number; Cd?: number;
       standardRevision?: 1; basinZone?: number; basinDamping?: number; spectralOverride?: boolean;
       massSource?: Record<string, number>;
-      levels: { story: string; z: number; W: number; F: number; byCase?: Record<string, number> }[];
+      levels: { story: string; z: number; W: number; F: number; center?: { x: number; y: number }; byCase?: Record<string, number> }[];
     };
     combos: string;
   };

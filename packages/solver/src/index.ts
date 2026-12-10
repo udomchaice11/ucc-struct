@@ -19,6 +19,7 @@ export * as io from './io';
 export { designPrecastWall, cutPanels, defaultPrecastWall, designStair, defaultStair, type PrecastWallInput, type PrecastWallResult, type PanelResult, type Opening, type StairInput, type StairResult } from './precast';
 export * from './thai';
 export * from './responseSpectrum';
+export { dptSeismicReview, dptAllowableDrift, dptInputForBuilding, dptStabilityCoefficient, DPT_DRIFT_SYSTEMS, type DptDriftSystem } from './dptDesign';
 export * from './seismicRegulation';
 export * from './windCfd';
 export { findBay, findSlabGridBay, panelEdgeLoads, slabLoadForCase, unsupportedSlabEdges, type Bay } from './slabs';

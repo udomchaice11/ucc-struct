@@ -1,6 +1,7 @@
 import { dpt1311Pressure, ministerialWind, thaiSeismic, type BangkokBasinZone, type SeismicDamping, type SeismicSystem, type SiteClass, type Terrain, type WindZone } from './thai';
 import type { SeismicRegulationInput } from './seismicRegulation';
 import type { ConcreteDesignCode } from './design';
+import type { DptDriftSystem } from './dptDesign';
 import type { Combo, Diaphragm, LoadCase, MemberDef, MemberLoad, Model, NodalLoad, NodeDef, Section, SlabPanel, SupportDef } from './types';
 
 export type SlabType = 'two-way' | 'one-way-x' | 'one-way-y' | 'plank' | 'post-tensioned';
@@ -43,6 +44,7 @@ export interface BuildingParams {
     cs: number; k: number; method?: 'cs' | 'thai';
     Ss?: number; S1?: number; site?: SiteClass; Ie?: number; system?: SeismicSystem; sds?: number; sd1?: number;
     basinZone?: BangkokBasinZone; basinDamping?: SeismicDamping;
+    driftSystem?: DptDriftSystem;
   };
   seismicRegulation?: SeismicRegulationInput;
   /** aci: ACI 318-19 combinations. thai2566: strength combinations of the Ministerial Regulation B.E. 2566 clause 7. */

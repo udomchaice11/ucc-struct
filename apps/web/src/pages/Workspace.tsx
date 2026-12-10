@@ -17,6 +17,7 @@ import LoadDefinitions from '../components/LoadDefinitions';
 import { SeismicFields } from '../components/LoadFields';
 import MassSourceForm from '../components/MassSourceForm';
 import ResponseSpectrumPanel from '../components/ResponseSpectrumPanel';
+import DptChecks from '../components/DptChecks';
 import PtLayoutForm from '../components/PtLayoutForm';
 import ModelFoundations from '../components/ModelFoundations';
 import MemberLoads, { type AppliedLoadMode } from '../components/MemberLoads';
@@ -56,7 +57,7 @@ import { UNIT_SYS, unitOf, type UnitSys } from '../lib/units';
 
 const WindCfd = lazy(() => import('../components/WindCfd'));
 
-type Form = 'replicate' | 'beamGroups' | 'tables' | 'runCases' | 'snap' | 'diaphragm' | 'foundations' | 'modelCheck' | 'runLog' | 'designCode' | 'massSource' | 'modal' | 'spectrum' | 'spectrumSettings' | 'shellResults' | 'shellWalls' | 'ptLayout' | 'memberLoads' | 'lateral' | 'windCfd' | 'roof' | 'loadDefinitions' | 'memberName' | 'reactions' | 'model' | 'grid' | 'materials' | 'sections' | 'loads' | 'groups' | 'analysis' | 'bench' | 'modules' | 'shortcuts' | 'about' | 'plans' | 'checks' | 'ai' | 'slabs' | 'start' | 'seismicRegulation';
+type Form = 'replicate' | 'beamGroups' | 'tables' | 'runCases' | 'snap' | 'diaphragm' | 'foundations' | 'modelCheck' | 'runLog' | 'designCode' | 'massSource' | 'modal' | 'spectrum' | 'spectrumSettings' | 'dptChecks' | 'shellResults' | 'shellWalls' | 'ptLayout' | 'memberLoads' | 'lateral' | 'windCfd' | 'roof' | 'loadDefinitions' | 'memberName' | 'reactions' | 'model' | 'grid' | 'materials' | 'sections' | 'loads' | 'groups' | 'analysis' | 'bench' | 'modules' | 'shortcuts' | 'about' | 'plans' | 'checks' | 'ai' | 'slabs' | 'start' | 'seismicRegulation';
 type Pane = 0 | 1;
 type PaneDisplay = { display: Display; displacement?: DisplacementAxis; choice: { source: ResultSource; id: string } };
 const freshPane = (): PaneDisplay => ({ display: 'none', choice: { source: 'combo', id: 'U2' } });
@@ -1026,6 +1027,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
     ] },
     { label: 'Design', items: [
       { label: 'เลือกมาตรฐานออกแบบ…', run: () => { closeForm('runLog'); openForm('designCode'); } },
+      { label: 'ตรวจ Drift และเสถียรภาพตาม มยผ.…', run: () => { closeForm('runLog'); openForm('dptChecks'); }, disabled: !a },
       { label: 'รันออกแบบ (Start Design)', icon: <Ruler size={14} />, run: () => { closeForm('runLog'); openForm('designCode'); }, checked: designOn, disabled: !a },
       { label: 'ปิดผลออกแบบ', run: () => setDesignOn(false), disabled: !designOn },
       { label: 'เสนอจัดกลุ่มคานจากผลออกแบบ…', run: proposeBeamGroups, disabled: !ds || selected.length !== 1 || selBeams.length !== 1 },
@@ -1425,11 +1427,19 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
         </table>
       </FloatWin>}
       {forms.includes('spectrum') && <FloatWin title="Response Spectrum · มยผ. 1301/1302-61" centered onClose={() => closeForm('spectrum')} width={700}
-        footer={<button className="btn" onClick={configureSpectrum}>ตั้งค่าสเปกตรัม</button>}>
+        footer={<><button className="btn" onClick={configureSpectrum}>ตั้งค่าสเปกตรัม</button>
+          {a && <button className="btn" onClick={() => { closeForm('spectrum'); openForm('dptChecks'); }}>ตรวจ Drift และเสถียรภาพ</button>}</>}>
         {a?.modal ? <ResponseSpectrumPanel model={model} modal={a.modal} eccentricModal={a.eccentricModal} seismic={params.seismic} units={units} /> : <>
           <p>เลือกจำนวนโหมดใน Check Model แล้วรันวิเคราะห์โครง 3D เพื่อใช้คาบและรูปโหมดของโมเดลปัจจุบัน</p>
           <button className="btn btn-primary" onClick={() => { closeForm('spectrum'); inspectModel(); }}>เปิด Check Model</button>
         </>}
+      </FloatWin>}
+      {forms.includes('dptChecks') && a && <FloatWin title="ตรวจ Drift และเสถียรภาพ · มยผ." centered width={760}
+        onClose={() => closeForm('dptChecks')} footer={<>
+          <button className="btn" onClick={() => { closeForm('dptChecks'); configureSpectrum(); }}>ตั้งค่าแผ่นดินไหว</button>
+          <button className="btn" onClick={() => { closeForm('dptChecks'); openForm('massSource'); }}>Mass Source</button>
+        </>}>
+        <DptChecks model={model} analysis={a} seismic={params.seismic} units={units} />
       </FloatWin>}
       {forms.includes('spectrumSettings') && <FloatWin title="ตั้งค่าสเปกตรัมแผ่นดินไหว" centered onClose={() => closeForm('spectrumSettings')} width={495}
         footer={<button className="btn btn-primary" onClick={() => { closeForm('spectrumSettings'); showSpectrum(); }}>กลับไป Response Spectrum</button>}>

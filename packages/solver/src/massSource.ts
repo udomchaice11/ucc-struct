@@ -1,5 +1,5 @@
-import { memberEnds } from './frame';
-import type { MemberDef, Model } from './types';
+import { memberAxes, memberEnds } from './frame';
+import type { MemberDef, Model, NodeDef } from './types';
 
 export function applyMassSource(model: Model, factors: Record<string, number>): string | undefined {
   const seismic = model.meta?.lateral?.seismic;
@@ -7,22 +7,29 @@ export function applyMassSource(model: Model, factors: Record<string, number>): 
   if (!model.meta || !seismic || !stories?.length) return 'Mass Source ต้องใช้กับโมเดลอาคารที่เปิดแรงแผ่นดินไหว';
   if (model.nodalLoads.some((load) => !load.generatedSeismic && (load.case === 'EX' || load.case === 'EY'))) return 'พบแรง EX/EY ที่ไม่ได้สร้างจากวิซาร์ด ระบบจึงเก็บแรงเดิมไว้';
   const weights = stories.map(() => 0);
+  const firstMoments = stories.map(() => [0, 0]);
   const byCase = stories.map(() => Object.create(null) as Record<string, number>);
   const nodes = new Map(model.nodes.map((node) => [node.id, node]));
   const sections = new Map(model.sections.map((section) => [section.id, section]));
   const materials = new Map(model.materials.map((material) => [material.id, material]));
-  const members = new Map(model.members.map((member) => {
-    const a = nodes.get(member.i)!, b = nodes.get(member.j)!;
+  const members = new Map<string, { L: number; R: Float64Array; i: NodeDef; j: NodeDef; member: MemberDef }>();
+  for (const member of model.members) {
+    const a = nodes.get(member.i), b = nodes.get(member.j);
+    if (!a || !b) return `Mass Source: ตรวจจุดต่อของสมาชิก ${member.id}`;
     const [i, j] = memberEnds(a, b, member.offset);
-    return [member.id, { length: Math.hypot(j[0] - i[0], j[1] - i[1], j[2] - i[2]), zi: a.z, zj: b.z, member }] as const;
-  }));
-  const add = (z: number, caseId: string, weight: number) => {
-    if (z <= (model.meta!.stories?.[0]?.z ?? 0) + 1e-6 || !weight) return;
+    if (Math.hypot(j[0] - i[0], j[1] - i[1], j[2] - i[2]) <= 1e-9) return `Mass Source: ตรวจความยาวของสมาชิก ${member.id}`;
+    members.set(member.id, { ...memberAxes(i, j, member.angle), i: a, j: b, member });
+  }
+  const base = model.meta.stories![0].z;
+  const add = (node: NodeDef, caseId: string, weight: number) => {
+    if (node.z <= base + 1e-6 || !weight) return;
     let closest = 0;
     for (let i = 1; i < stories.length; i++) {
-      if (Math.abs(stories[i].z - z) < Math.abs(stories[closest].z - z)) closest = i;
+      if (Math.abs(stories[i].z - node.z) < Math.abs(stories[closest].z - node.z)) closest = i;
     }
     weights[closest] += weight;
+    firstMoments[closest][0] += weight * node.x;
+    firstMoments[closest][1] += weight * node.y;
     byCase[closest][caseId] = (byCase[closest][caseId] ?? 0) + weight;
   };
   const shellAreas = new Map((model.shells ?? []).map((shell) => {
@@ -34,12 +41,13 @@ export function applyMassSource(model: Model, factors: Record<string, number>): 
     ];
     return [shell.id, { shell, area: Math.hypot(...normalArea), verticalArea: normalArea[2] }] as const;
   }));
-  const distribute = (entry: { length: number; zi: number; zj: number; member: MemberDef }, id: string, a: number, b: number, w1: number, w2: number) => {
-    const span = entry.length * (b - a);
+  const distribute = (entry: { L: number; i: NodeDef; j: NodeDef; member: MemberDef }, id: string, a: number, b: number, w1: number, w2: number) => {
+    if (b <= a) return;
+    const span = entry.L * (b - a);
     const total = span * (w1 + w2) / 2;
     const endJ = span * (a * (w1 + w2) / 2 + (b - a) * (w1 + 2 * w2) / 6);
-    add(entry.zi, id, total - endJ);
-    add(entry.zj, id, endJ);
+    add(entry.i, id, total - endJ);
+    add(entry.j, id, endJ);
   };
   for (const loadCase of model.cases) {
     const factor = factors[loadCase.id] ?? 0;
@@ -51,20 +59,24 @@ export function applyMassSource(model: Model, factors: Record<string, number>): 
     if (loadCase.selfWeight) for (const { shell, area } of shellAreas.values()) {
       if (shell.selfWeight === false) continue;
       const weight = area * shell.thickness * (materials.get(shell.material)?.gamma ?? 0) * loadCase.selfWeight * factor;
-      for (const id of shell.nodes) add(nodes.get(id)!.z, loadCase.id, weight / 4);
+      for (const id of shell.nodes) add(nodes.get(id)!, loadCase.id, weight / 4);
     }
   }
   for (const load of model.memberLoads) {
     const entry = members.get(load.member);
     const loadCase = model.cases.find((item) => item.id === load.case);
     const factor = factors[load.case] ?? 0;
-    if (!entry || !loadCase || !factor || load.dir !== 'GZ' || ['wind', 'seismic'].includes(loadCase.kind)) continue;
-    distribute(entry, load.case, load.a ?? 0, load.b ?? 1, -load.w * factor, -(load.w2 ?? load.w) * factor);
+    if (!entry || !loadCase || !factor || ['wind', 'seismic'].includes(loadCase.kind)) continue;
+    const vertical = load.dir === 'GZ' ? 1 : load.dir === 'L1' ? entry.R[2]
+      : load.dir === 'L2' ? entry.R[5] : load.dir === 'L3' ? entry.R[8] : 0;
+    if (!vertical) continue;
+    distribute(entry, load.case, Math.max(0, Math.min(1, load.a ?? 0)), Math.max(0, Math.min(1, load.b ?? 1)),
+      -load.w * factor * vertical, -(load.w2 ?? load.w) * factor * vertical);
   }
   for (const load of model.nodalLoads) {
     const node = nodes.get(load.node);
     const loadCase = model.cases.find((item) => item.id === load.case);
-    if (node && loadCase && !['wind', 'seismic'].includes(loadCase.kind)) add(node.z, load.case, -(factors[load.case] ?? 0) * load.F[2]);
+    if (node && loadCase && !['wind', 'seismic'].includes(loadCase.kind)) add(node, load.case, -(factors[load.case] ?? 0) * load.F[2]);
   }
   for (const load of model.shellLoads ?? []) {
     const entry = shellAreas.get(load.shell);
@@ -72,24 +84,37 @@ export function applyMassSource(model: Model, factors: Record<string, number>): 
     const factor = factors[load.case] ?? 0;
     if (!entry || !loadCase || !(factor > 0) || ['wind', 'seismic'].includes(loadCase.kind)) continue;
     const weight = -load.pressure * (load.dir === 'GZ' ? entry.area : entry.verticalArea) * factor;
-    for (const id of entry.shell.nodes) add(nodes.get(id)!.z, load.case, weight / 4);
+    for (const id of entry.shell.nodes) add(nodes.get(id)!, load.case, weight / 4);
   }
   const W = weights.reduce((sum, weight) => sum + weight, 0);
-  const denominator = weights.reduce((sum, weight, i) => sum + weight * stories[i].z ** seismic.k, 0);
+  const denominator = weights.reduce((sum, weight, i) => sum + weight * (stories[i].z - base) ** seismic.k, 0);
   if (!(W > 0) || !Number.isFinite(denominator) || denominator <= 0 || weights.some((weight) => weight < 0 || !Number.isFinite(weight))) return 'Mass Source ให้ผลรวมน้ำหนักเป็นศูนย์หรือมีน้ำหนักชั้นติดลบ ระบบยังใช้แรงชุดเดิม';
   const V = seismic.Cs * W;
   const levels = stories.map((story, i) => ({
     story: story.name, z: story.z, W: weights[i],
-    F: V * weights[i] * story.z ** seismic.k / denominator,
+    F: V * weights[i] * (story.z - base) ** seismic.k / denominator,
     byCase: byCase[i],
+    center: weights[i] > 0 ? { x: firstMoments[i][0] / weights[i], y: firstMoments[i][1] / weights[i] } : undefined,
   }));
   const newLoads = model.nodalLoads.filter((load) => !(load.generatedSeismic && (load.case === 'EX' || load.case === 'EY')));
+  const connected = new Set([...model.members.flatMap((member) => [member.i, member.j]), ...(model.shells ?? []).flatMap((shell) => shell.nodes)]);
+  const diaphragmByNode = new Map((model.diaphragms ?? []).flatMap((dia) => dia.nodes.map((node) => [node, dia.id] as const)));
+  const fixedRotation = new Set(model.supports.filter((support) => support.fix[5]).map((support) => support.node));
   for (const level of levels) {
-    const joints = model.nodes.filter((node) => Math.abs(node.z - level.z) < 1e-6);
+    const joints = model.nodes.filter((node) => connected.has(node.id) && Math.abs(node.z - level.z) < 1e-6);
     if (!joints.length && level.F > 0) return `ชั้น ${level.story} ไม่มีจุดต่อสำหรับกระจายแรงแผ่นดินไหว`;
+    if (!level.F) continue;
+    const group = diaphragmByNode.get(joints[0].id);
+    const rigid = group && joints.length > 1 && joints.every(({ id }) => diaphragmByNode.get(id) === group && !fixedRotation.has(id));
+    const unitForce = level.F / joints.length;
+    const cx = joints.reduce((sum, joint) => sum + joint.x, 0) / joints.length;
+    const cy = joints.reduce((sum, joint) => sum + joint.y, 0) / joints.length;
+    // Equal forces plus the difference in torque reproduce a force through the mass center on a rigid floor.
+    const mx = rigid && level.center ? -(level.center.y - cy) * level.F : 0;
+    const my = rigid && level.center ? (level.center.x - cx) * level.F : 0;
     for (const node of joints) {
-      newLoads.push({ case: 'EX', node: node.id, F: [level.F / joints.length, 0, 0, 0, 0, 0], generatedSeismic: true });
-      newLoads.push({ case: 'EY', node: node.id, F: [0, level.F / joints.length, 0, 0, 0, 0], generatedSeismic: true });
+      newLoads.push({ case: 'EX', node: node.id, F: [unitForce, 0, 0, 0, 0, mx / joints.length], generatedSeismic: true });
+      newLoads.push({ case: 'EY', node: node.id, F: [0, unitForce, 0, 0, 0, my / joints.length], generatedSeismic: true });
     }
   }
   model.nodalLoads = newLoads;

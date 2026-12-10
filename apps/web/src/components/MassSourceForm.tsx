@@ -24,8 +24,10 @@ export default function MassSourceForm({ model, onApply }: { model: Model; onApp
       <button className="btn" onClick={() => { setDraft({}); onApply(null); }}>ใช้ค่าเริ่มต้น</button>
     </div>
     {seismic && <p>{seismic.massSource ? 'ใช้ Mass Source' : 'ใช้มวลจากวิซาร์ด'} · W = {fmt(seismic.W)} kN · V = {fmt(seismic.V)} kN</p>}
-    {seismic?.massSource && <table className="table"><thead><tr><th>ชั้น</th><th>ที่มาน้ำหนัก (kN)</th><th>W (kN)</th><th>F (kN)</th></tr></thead>
-      <tbody>{seismic.levels.map((level) => <tr key={level.z}><td>{level.story}</td><td>{Object.entries(level.byCase ?? {}).map(([id, w]) => `${id} ${fmt(w)}`).join(' · ')}</td><td>{fmt(level.W)}</td><td>{fmt(level.F)}</td></tr>)}</tbody>
+    {seismic?.massSource && <table className="table"><thead><tr><th>ชั้น</th><th>ที่มาน้ำหนัก (kN)</th><th>W (kN)</th><th>F (kN)</th><th>ศูนย์มวล X, Y (m)</th></tr></thead>
+      <tbody>{seismic.levels.map((level) => <tr key={level.z}><td>{level.story}</td><td>{Object.entries(level.byCase ?? {}).map(([id, w]) => `${id} ${fmt(w)}`).join(' · ')}</td><td>{fmt(level.W)}</td><td>{fmt(level.F)}</td>
+        <td>{level.center ? `${fmt(level.center.x, 3)}, ${fmt(level.center.y, 3)}` : '–'}</td>
+      </tr>)}</tbody>
     </table>}
   </>;
 }

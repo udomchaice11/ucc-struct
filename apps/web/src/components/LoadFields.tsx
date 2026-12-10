@@ -1,4 +1,4 @@
-import { LIVE_LOADS, SEISMIC_SYSTEMS, WIND_ZONES, kgToKpa, type BangkokBasinZone, type BuildingParams, type Model, type SeismicDamping, type SeismicSystem, type SiteClass, type WindZone } from '@udomstr/solver';
+import { DPT_DRIFT_SYSTEMS, LIVE_LOADS, SEISMIC_SYSTEMS, WIND_ZONES, kgToKpa, type BangkokBasinZone, type BuildingParams, type DptDriftSystem, type Model, type SeismicDamping, type SeismicSystem, type SiteClass, type WindZone } from '@udomstr/solver';
 import { fmt } from '../lib/format';
 import { NumField, Seg, SelectField, Toggle } from './Fields';
 import { dptSeismicStandard } from './SeismicRegulation';
@@ -125,6 +125,9 @@ export function SeismicFields({ p, set, model, spectrumOnly = false }: { p: Buil
         {s.basinZone !== undefined && <p className="dim" style={note}>เลือกโซนตามตำแหน่งจริงในรูป 1.4-5 โปรแกรมประมาณ Sa ระหว่างจุดในตารางแบบเชิงเส้นสำหรับคาบ 0.01–6 วินาที</p>}
         <SelectField<number> label="ความสำคัญ Ie" value={s.Ie ?? 1} onChange={(v) => set('seismic', { ...s, Ie: v })} options={[{ v: 1, l: 'I, II · 1.0' }, { v: 1.25, l: 'III · 1.25' }, { v: 1.5, l: 'IV · 1.5' }]} />
         <SelectField<SeismicSystem> label="ระบบโครงสร้าง (R)" value={s.system ?? 'rc-imf'} onChange={(v) => set('seismic', { ...s, system: v })} options={(Object.keys(SEISMIC_SYSTEMS) as SeismicSystem[]).map((k) => ({ v: k, l: `${SEISMIC_SYSTEMS[k].label} · R ${SEISMIC_SYSTEMS[k].R}` }))} />
+        <SelectField<DptDriftSystem> label="ลักษณะโครงสร้างสำหรับเกณฑ์ Drift" value={s.driftSystem ?? 'other'}
+          onChange={(driftSystem) => set('seismic', { ...s, driftSystem })}
+          options={(Object.keys(DPT_DRIFT_SYSTEMS) as DptDriftSystem[]).map((v) => ({ v, l: DPT_DRIFT_SYSTEMS[v] }))} />
         {spectrum === 'legacy' && <>
           <p className="warn">โครงการเดิมใช้ค่า SDS/SD1 ที่กรอกเองกับกราฟนอกแอ่ง หากอาคารอยู่ในแอ่งกรุงเทพฯ ให้เลือกโซนตามรูป 1.4-5</p>
           <div style={grid2}>

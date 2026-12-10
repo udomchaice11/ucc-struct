@@ -11,6 +11,7 @@ import { storyDrift } from '../lib/results';
 import ReportPlan from './ReportPlan';
 import { RegulationSummary } from './SeismicRegulation';
 import CfdPressures from './CfdPressures';
+import DptChecks from './DptChecks';
 import { opText } from './opText';
 
 const SLAB_TH: Record<string, string> = { 'two-way': 'สองทาง', 'one-way-x': 'ทางเดียว (พาด X)', 'one-way-y': 'ทางเดียว (พาด Y)', plank: 'แผ่นพื้นสำเร็จ + topping', cantilever: 'พื้นยื่น', 'post-tensioned': 'โพสเทนชัน · ยังไม่ได้ออกแบบ' };
@@ -132,6 +133,7 @@ export default function Report({ model, params, a, ds, ops, warnings, engineer, 
   const lateralCases = ['EX', 'EY', 'WX', 'WY'].filter((id) => a.cases[id]);
   const cfdCases = Object.entries(model.meta?.cfdWind ?? {}).filter(([id, item]) => !item.stale && a.cases[id]);
   const sum = (arr: number[]) => arr.reduce((s, v) => s + v, 0);
+  const solverLabel = a.stats.solver === 'sparse' ? `Sparse LDLᵀ · ${a.stats.kernel === 'wasm' ? 'WASM' : 'JS'} · ${a.stats.ordering?.toUpperCase() ?? 'RCM'}` : 'Skyline LDLᵀ';
 
   return (
     <div className="report-back" role="dialog" aria-label="รายการคำนวณ">
@@ -153,7 +155,8 @@ export default function Report({ model, params, a, ds, ops, warnings, engineer, 
             <tr><th style={{ width: '32%' }}>วิศวกรผู้คำนวณ</th><td>{engineer}</td></tr>
             <tr><th>วันที่</th><td>{date}</td></tr>
             <tr><th>ระบบโครงสร้าง</th><td>โครงข้อแข็ง คสล. {params.storyHeights.length} ชั้น {params.diaphragm ? '· พื้นเป็น rigid diaphragm' : ''}</td></tr>
-            <tr><th>วิธีวิเคราะห์</th><td>Direct stiffness {model.analysis?.dim === 'XY' ? 'พื้น 2D (XY)' : 'โครง 3D'} · Skyline LDLᵀ · {a.stats.equations} สมการ</td></tr>
+            <tr><th>วิธีวิเคราะห์</th><td>Direct stiffness {model.analysis?.dim ?? '3D'} · {solverLabel} · {a.stats.equations} สมการ</td></tr>
+            {a.secondOrder && <tr><th>การวิเคราะห์อันดับสอง</th><td>{a.secondOrder.source === 'combo' ? 'Load Combination' : 'Load Case'} {a.secondOrder.id} · ลู่เข้าที่รอบ {a.secondOrder.iterations}</td></tr>}
             <tr><th>มาตรฐานออกแบบที่เลือก</th><td>{CONCRETE_DESIGN_CODES[ds.code]} · ตรวจเบื้องต้นตามขอบเขตของโปรแกรม</td></tr>
             <tr><th>หน่วย</th><td>kN, m, kN·m · หน้าตัดและเหล็กเสริม mm</td></tr>
           </tbody>
@@ -267,6 +270,11 @@ export default function Report({ model, params, a, ds, ops, warnings, engineer, 
           </Fragment>
         ))}
       </section>
+
+      {params.seismic.method === 'thai' && <section className="page">
+        <h2>ตรวจ Drift และเสถียรภาพของอาคาร</h2>
+        <DptChecks model={model} analysis={a} seismic={params.seismic} />
+      </section>}
 
       {cfdCases.map(([id, { summary }]) => <section className="page" key={id}>
         <h2>แรงลม CFD · {id}</h2>
