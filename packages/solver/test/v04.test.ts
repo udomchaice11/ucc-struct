@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  analyze, foundationLoads, designSlab, validPtProfile, applyOps, defaultBuilding, generateBuilding, findBay, thaiSeismic, dpt1311Pressure, ministerialWind,
+  analyze, foundationLoads, designSlab, validPtProfile, applyOps, defaultBuilding, generateBuilding, findBay, thaiSeismic, dpt1311Pressure, ministerialWind, seismicRegulation,
   designPileCap, defaultPileCap, designMat, defaultMat, equilibriumChecks, memberHandCheck, tributaryChecks, appliedTotals, rcmOrder,
 } from '../src';
 
@@ -35,6 +35,40 @@ describe('Thai loads', () => {
     expect(r.T).toBeCloseTo(0.4, 6);
     expect(r.Cs).toBeCloseTo(Math.min(r.SDS, r.SD1 / 0.4) / 5, 6);
     expect(r.k).toBe(1);
+  });
+  it('uses the rising branch of DPT Figure 1.4-2 if SD1 exceeds SDS', () => {
+    const input = { Ss: 0.2, S1: 0.2, site: 'D', Ie: 1, system: 'rc-imf', sds: 0.2, sd1: 0.4 } as const;
+    expect(thaiSeismic(input, 10).Sa).toBeCloseTo(0.2, 8);
+    expect(thaiSeismic(input, 30).Sa).toBeCloseTo(0.3, 8);
+    expect(thaiSeismic(input, 50).Sa).toBeCloseTo(0.4, 8);
+    expect(thaiSeismic(input, 100).Sa).toBeCloseTo(0.2, 8);
+  });
+  it('uses Bangkok basin table ordinates to compute both the generated loads and the reactions', () => {
+    const seismic = { ...defaultBuilding.seismic, method: 'thai', basinZone: 5, basinDamping: 2.5 } as const;
+    const model = generateBuilding({ ...defaultBuilding, seismic });
+    const eq = model.meta!.lateral!.seismic!;
+    expect(eq.basinZone).toBe(5);
+    expect(eq.Sa).toBeCloseTo(0.220, 8);
+    expect(eq.V).toBeCloseTo(0.220 / 5 * eq.W, 8);
+    expect(Object.values(analyze(model).cases.EY.reactions).reduce((sum, reaction) => sum + reaction[1], 0)).toBeCloseTo(-eq.V, 6);
+    const input = { ...seismic, site: 'D', Ie: 1, system: 'rc-imf', Ss: 0.3, S1: 0.1 } as const;
+    expect(thaiSeismic({ ...input, basinDamping: 5 }, 37.5).Sa).toBeCloseTo((0.191 + 0.199) / 2, 8);
+    const outOfRange = generateBuilding({ ...defaultBuilding, storyHeights: [301], seismic });
+    expect(outOfRange.cases.some((item) => item.id === 'EX')).toBe(false);
+    expect(() => analyze(outOfRange)).toThrow(/0\.01–6/);
+  });
+  it('screens the ministerial thresholds at their inclusive boundaries', () => {
+    const building = { height: 14.9, stories: 4, uses: ['other'] as const };
+    const check = { ...building, uses: [...building.uses] };
+    expect(seismicRegulation({ ...check, province: 'กรุงเทพมหานคร' }).scope).toBe('outside');
+    expect(seismicRegulation({ ...check, province: 'เชียงใหม่', height: 8, stories: 3 }).needsForce).toBe(true);
+    const zoneOne = seismicRegulation({ ...check, height: 15, province: 'พิษณุโลก' });
+    expect(zoneOne.needsDetailing).toBe(true);
+    expect(zoneOne.needsForce).toBe(false);
+    expect(seismicRegulation({ ...check, province: 'นนทบุรี', uses: ['assembly', 'retail'] }).scope).toBe('pending');
+    expect(seismicRegulation({ ...check, province: 'นนทบุรี', uses: ['assembly', 'retail'], area: 600 }).needsForce).toBe(true);
+    expect(seismicRegulation({ ...check, province: 'น่าน', height: 5, stories: 1, uses: ['public'] }).needsForce).toBe(true);
+    expect(seismicRegulation().scope).toBe('pending');
   });
   it('wind pressures', () => {
     expect(ministerialWind(8, 'urban')).toBeCloseTo(0.6);

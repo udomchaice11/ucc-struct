@@ -101,9 +101,40 @@ export const SEISMIC_SYSTEMS = {
   'steel-omf': { label: 'โครงต้านแรงดัดเหล็ก ธรรมดา', R: 3.5, Cd: 3, Ct: 0.03 },
 } as const;
 export type SeismicSystem = keyof typeof SEISMIC_SYSTEMS;
+export type BangkokBasinZone = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10;
+export type SeismicDamping = 2.5 | 5;
+
+// DPT 1301/1302-61 (first revision), equivalent static spectra, Tables 1.4-4 and 1.4-5.
+const basinPeriods = [0.01, 0.2, 0.5, 1, 2, 3, 4, 5, 6];
+const basinSpectra: Record<SeismicDamping, number[][]> = {
+  2.5: [
+    [0.451, 0.451, 0.451, 0.233, 0.110, 0.053, 0.042, 0.031, 0.029],
+    [0.439, 0.439, 0.439, 0.249, 0.196, 0.108, 0.058, 0.038, 0.030],
+    [0.320, 0.320, 0.320, 0.353, 0.217, 0.109, 0.064, 0.044, 0.034],
+    [0.330, 0.330, 0.330, 0.264, 0.218, 0.100, 0.039, 0.029, 0.027],
+    [0.220, 0.220, 0.220, 0.250, 0.223, 0.126, 0.067, 0.047, 0.038],
+    [0.340, 0.340, 0.340, 0.198, 0.207, 0.093, 0.053, 0.040, 0.035],
+    [0.291, 0.291, 0.291, 0.231, 0.177, 0.103, 0.064, 0.046, 0.040],
+    [0.210, 0.210, 0.210, 0.097, 0.055, 0.033, 0.018, 0.012, 0.011],
+    [0.269, 0.269, 0.269, 0.194, 0.144, 0.061, 0.026, 0.017, 0.013],
+    [0.225, 0.225, 0.225, 0.059, 0.047, 0.031, 0.017, 0.012, 0.010],
+  ],
+  5: [
+    [0.360, 0.360, 0.360, 0.181, 0.085, 0.041, 0.034, 0.024, 0.022],
+    [0.352, 0.352, 0.352, 0.193, 0.151, 0.084, 0.047, 0.030, 0.024],
+    [0.262, 0.262, 0.262, 0.265, 0.166, 0.085, 0.052, 0.035, 0.026],
+    [0.287, 0.287, 0.287, 0.207, 0.163, 0.078, 0.032, 0.023, 0.020],
+    [0.191, 0.191, 0.191, 0.199, 0.168, 0.094, 0.053, 0.037, 0.028],
+    [0.272, 0.272, 0.272, 0.154, 0.150, 0.077, 0.042, 0.031, 0.026],
+    [0.246, 0.246, 0.246, 0.181, 0.132, 0.084, 0.051, 0.036, 0.030],
+    [0.162, 0.162, 0.162, 0.075, 0.041, 0.025, 0.015, 0.010, 0.008],
+    [0.214, 0.214, 0.214, 0.156, 0.107, 0.048, 0.022, 0.014, 0.011],
+    [0.179, 0.179, 0.179, 0.049, 0.035, 0.023, 0.014, 0.010, 0.008],
+  ],
+};
 
 export interface ThaiSeismicInput {
-  /** Mapped spectral accelerations (g), or SDS/SD1 directly (Bangkok basin tables) when sds/sd1 are given */
+  /** Mapped spectral accelerations (g), or legacy regional SDS/SD1 overrides. */
   Ss: number;
   S1: number;
   site: SiteClass;
@@ -111,6 +142,8 @@ export interface ThaiSeismicInput {
   system: SeismicSystem;
   sds?: number;
   sd1?: number;
+  basinZone?: BangkokBasinZone;
+  basinDamping?: SeismicDamping;
 }
 
 /** Equivalent static coefficients of DPT 1301/1302-61 for a building of height H (m). */
@@ -118,12 +151,15 @@ export function thaiSeismic(inp: ThaiSeismicInput, H: number) {
   const sys = SEISMIC_SYSTEMS[inp.system];
   const Fa = interp([0.25, 0.5, 0.75, 1.0, 1.25], FA[inp.site], inp.Ss);
   const Fv = interp([0.1, 0.2, 0.3, 0.4, 0.5], FV[inp.site], inp.S1);
-  const SDS = inp.sds ?? (2 / 3) * Fa * inp.Ss;
-  const SD1 = inp.sd1 ?? (2 / 3) * Fv * inp.S1;
+  const spectrum = inp.basinZone ? basinSpectra[inp.basinDamping === 2.5 ? 2.5 : 5][inp.basinZone - 1] : undefined;
+  const SDS = spectrum?.[1] ?? inp.sds ?? (2 / 3) * Fa * inp.Ss;
+  const SD1 = spectrum?.[3] ?? inp.sd1 ?? (2 / 3) * Fv * inp.S1;
   const T = sys.Ct * H;
-  const Ts = SDS > 0 ? SD1 / SDS : 0;
-  const Sa = T <= Ts ? SDS : Math.min(SDS, SD1 / Math.max(T, 1e-6));
-  const Cs = Math.max((Sa * inp.Ie) / sys.R, 0.01);
+  const Ts = SD1 > SDS ? 1 : SDS > 0 ? SD1 / SDS : 0;
+  const tableOutOfRange = !!spectrum && (T < basinPeriods[0] - 1e-9 || T > basinPeriods[basinPeriods.length - 1] + 1e-9);
+  const Sa = spectrum ? (tableOutOfRange ? 0 : interp(basinPeriods, spectrum, T))
+    : T > Ts ? SD1 / T : SD1 > SDS ? interp([0.2, 1], [SDS, SD1], T) : SDS;
+  const Cs = tableOutOfRange ? 0 : Math.max((Sa * inp.Ie) / sys.R, 0.01);
   const k = T <= 0.5 ? 1 : T >= 2.5 ? 2 : 1 + (T - 0.5) / 2;
-  return { Fa, Fv, SDS, SD1, T, Ts, Sa, Cs, k, R: sys.R, Cd: sys.Cd, Ie: inp.Ie };
+  return { Fa, Fv, SDS, SD1, T, Ts, Sa, Cs, k, R: sys.R, Cd: sys.Cd, Ie: inp.Ie, tableOutOfRange };
 }

@@ -9,6 +9,7 @@ import { APP_NAME, APP_VERSION, Logo } from './Brand';
 import { BeamElevation, BeamSection, ColumnSection, FootingPlan, PMChart } from './RebarViews';
 import { storyDrift } from '../lib/results';
 import ReportPlan from './ReportPlan';
+import { RegulationSummary } from './SeismicRegulation';
 import { opText } from './opText';
 
 const SLAB_TH: Record<string, string> = { 'two-way': 'สองทาง', 'one-way-x': 'ทางเดียว (พาด X)', 'one-way-y': 'ทางเดียว (พาด Y)', plank: 'แผ่นพื้นสำเร็จ + topping', cantilever: 'พื้นยื่น', 'post-tensioned': 'โพสเทนชัน · ยังไม่ได้ออกแบบ' };
@@ -239,6 +240,12 @@ export default function Report({ model, params, a, ds, ops, warnings, engineer, 
         <table><tbody>
           <tr><th style={{ width: '40%' }}>แรงลม</th><td>{params.wind.method === 'none' ? 'ไม่คิด' : `${params.wind.method === 'facade' ? 'กระจายตามความกว้างรับลมที่แนวกริดด้านรับลม' : 'ใส่ที่ระดับพื้นผ่าน diaphragm'} · pX = ${params.wind.px} kN/m², pY = ${params.wind.py} kN/m²`}</td></tr>
           <tr><th>แผ่นดินไหว (สถิตเทียบเท่า)</th><td>{seismic ? `V = Cs·W = ${fmt(seismic.Cs, 4)} × ${fmt(seismic.W, 1)} = ${fmt(seismic.V, 1)} kN · k = ${fmt(seismic.k, 2)}` : seismicCases.length ? `กรณีโหลดในโมเดล: ${seismicCases.map((c) => c.id).join(', ')} · ไม่มีข้อมูล Cs และ W สำหรับแสดงวิธีคำนวณ` : 'ไม่มีกรณีโหลดแผ่นดินไหวในโมเดลนี้'}</td></tr>
+          {seismic?.method === 'thai' && <tr><th>สเปกตรัมตาม มยผ. 1301/1302-61</th><td>
+            {seismic.standardRevision && 'ฉบับปรับปรุงครั้งที่ 1 · '}{seismic.basinZone ? `แอ่งกรุงเทพฯ โซน ${seismic.basinZone} · ความหน่วง ${seismic.basinDamping}% · ตาราง ${seismic.basinDamping === 2.5 ? '1.4-4' : '1.4-5'}`
+              : seismic.spectralOverride ? 'SDS/SD1 ที่ผู้ใช้ระบุ · รูป 1.4-1 หรือ 1.4-2'
+              : `Ss ${fmt(seismic.Ss ?? NaN, 3)} g · S1 ${fmt(seismic.S1 ?? NaN, 3)} g · ชั้นดิน ${seismic.site}`}<br />
+            T = {fmt(seismic.T ?? NaN, 3)} s · Sa(T) = {fmt(seismic.Sa ?? NaN, 3)} g · Ie = {seismic.Ie} · R = {seismic.R}
+          </td></tr>}
         </tbody></table>
         <table>
           <thead><tr><th>ชั้น</th><th className="r">ระดับ (m)</th><th className="r">W (kN)</th><th className="r">EX (kN)</th><th className="r">EY (kN)</th><th className="r">ลม X (kN)</th><th className="r">ลม Y (kN)</th></tr></thead>
@@ -323,10 +330,15 @@ export default function Report({ model, params, a, ds, ops, warnings, engineer, 
         {warnings.length > 0 && <ul>{warnings.map((w) => <li key={w} className="warn">{w}</li>)}</ul>}
         <ul style={{ color: '#5a6b80' }}>
           <li>วิเคราะห์แบบเชิงเส้นอันดับหนึ่ง ยังไม่รวมผล P-Δ และการแตกร้าวของหน้าตัด (ใช้ Ig ทุกชิ้นส่วน)</li>
-          <li>แรงแผ่นดินไหวใช้วิธีสถิตเทียบเท่าด้วยค่า Cs ที่ผู้ใช้กำหนด ผู้ออกแบบต้องคำนวณ Cs ตาม มยผ. 1301/1302-61 ให้สอดคล้องกับโซนและชนิดดิน</li>
+          {seismic && <li>{seismic.method === 'thai' ? 'แรงแผ่นดินไหวใช้วิธีสถิตเทียบเท่า ตรวจขอบเขตวิธีในตาราง 2.7-1 รวมทั้งข้อกำหนดเรื่องแรงบิดโดยบังเอิญและรายละเอียดความเหนียวของอาคาร'
+            : 'แรงแผ่นดินไหวใช้ค่า Cs และ k ที่ผู้ใช้กำหนด ตรวจที่มาของค่าทั้งสองให้ตรงกับตำแหน่งและระบบโครงสร้าง'}</li>}
           <li>เสาออกแบบโดยยังไม่รวมผลความชะลูด พื้นออกแบบด้วยวิธีสัมประสิทธิ์โดยประมาณ</li>
           <li>เอกสารนี้สร้างโดยโปรแกรม ผู้ออกแบบต้องตรวจสอบและลงนามรับรองก่อนใช้งาน</li>
         </ul>
+        {params.seismicRegulation && <>
+          <h3>คัดกรองกฎกระทรวงแผ่นดินไหว พ.ศ. 2564</h3>
+          <RegulationSummary input={params.seismicRegulation} />
+        </>}
         <p style={{ marginTop: 30, textAlign: 'right' }}>ลงชื่อ ................................................ วิศวกรผู้ออกแบบ<br />({engineer})</p>
       </section>
     </div>

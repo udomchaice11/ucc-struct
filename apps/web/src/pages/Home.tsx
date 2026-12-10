@@ -152,7 +152,7 @@ export default function Home({ user, backend, onOpen, onLogout, onAccount, theme
         <div className="glass" style={{ padding: 20, borderRadius: 16, display: 'flex', flexDirection: 'column', gap: 10, boxShadow: 'none' }}>
           <h2 style={{ fontSize: 18 }}>มาตรฐาน</h2>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-            {[['ACI 318-19 / วสท. วิธีกำลัง', true], ['กฎกระทรวง พ.ศ. 2566', true], ['กฎกระทรวงแผ่นดินไหว พ.ศ. 2564', false], ['มยผ. 1311-50', true], ['มยผ. 1301/1302-61', true], ['AISC 360-22 LRFD / ASD', false], ['AASHTO LRFD 10th', false], ['AASHTO Standard (LFD)', false]].map(([c, on]) => <span key={c as string} className={`chip ${on ? 'ok' : ''}`}>{c}</span>)}
+            {[['ACI 318-19 / วสท. วิธีกำลัง', true], ['กฎกระทรวง พ.ศ. 2566', true], ['คัดกรองกฎกระทรวงแผ่นดินไหว พ.ศ. 2564', true], ['มยผ. 1311-50', true], ['มยผ. 1301/1302-61 · วิธีสถิต', true], ['AISC 360-22 LRFD / ASD', false], ['AASHTO LRFD 10th', false], ['AASHTO Standard (LFD)', false]].map(([c, on]) => <span key={c as string} className={`chip ${on ? 'ok' : ''}`}>{c}</span>)}
           </div>
           <p className="dim" style={{ fontSize: 13, margin: 0 }}>สีเขียวคือใช้ออกแบบได้แล้ว ที่เหลือทยอยเพิ่มตามแผน ค่าลมและ Cs ให้ผู้ออกแบบคำนวณตาม มยผ. แล้วใส่ในวิซาร์ด</p>
         </div>

@@ -1,4 +1,5 @@
-import { dpt1311Pressure, ministerialWind, thaiSeismic, type SeismicSystem, type SiteClass, type Terrain, type WindZone } from './thai';
+import { dpt1311Pressure, ministerialWind, thaiSeismic, type BangkokBasinZone, type SeismicDamping, type SeismicSystem, type SiteClass, type Terrain, type WindZone } from './thai';
+import type { SeismicRegulationInput } from './seismicRegulation';
 import type { Combo, Diaphragm, LoadCase, MemberDef, MemberLoad, Model, NodalLoad, NodeDef, Section, SlabPanel, SupportDef } from './types';
 
 export type SlabType = 'two-way' | 'one-way-x' | 'one-way-y' | 'plank' | 'post-tensioned';
@@ -38,7 +39,9 @@ export interface BuildingParams {
   seismic: {
     cs: number; k: number; method?: 'cs' | 'thai';
     Ss?: number; S1?: number; site?: SiteClass; Ie?: number; system?: SeismicSystem; sds?: number; sd1?: number;
+    basinZone?: BangkokBasinZone; basinDamping?: SeismicDamping;
   };
+  seismicRegulation?: SeismicRegulationInput;
   /** aci: ACI 318-19 combinations. thai2566: strength combinations of the Ministerial Regulation B.E. 2566 clause 7. */
   combos?: 'aci' | 'thai2566';
   diaphragm: boolean;
@@ -170,10 +173,11 @@ export function generateBuilding(raw: BuildingParams): Model {
     return dir === 'x' ? p.wind.px : p.wind.py;
   };
   const hasWind = p.wind.method !== 'none' && (thaiWind || p.wind.px > 0 || p.wind.py > 0);
-  const seis = p.seismic.method === 'thai'
-    ? thaiSeismic({ Ss: p.seismic.Ss ?? 0.3, S1: p.seismic.S1 ?? 0.1, site: p.seismic.site ?? 'D', Ie: p.seismic.Ie ?? 1, system: p.seismic.system ?? 'rc-imf', sds: p.seismic.sds, sd1: p.seismic.sd1 }, Htot)
+  const seismic = p.seismic;
+  const seis = seismic.method === 'thai'
+    ? thaiSeismic({ ...seismic, Ss: seismic.Ss ?? 0.3, S1: seismic.S1 ?? 0.1, site: seismic.site ?? 'D', Ie: seismic.Ie ?? 1, system: seismic.system ?? 'rc-imf' }, Htot)
     : null;
-  const Cs = seis ? seis.Cs : p.seismic.cs;
+  const Cs = seis?.Cs ?? seismic.cs;
   const kExp = seis ? seis.k : p.seismic.k;
   const hasSeis = Cs > 0;
   const cases: LoadCase[] = [
@@ -411,9 +415,14 @@ export function generateBuilding(raw: BuildingParams): Model {
         } : undefined,
         seismic: hasSeis ? {
           method: p.seismic.method ?? 'cs', Cs, k: kExp, W: Wt, V, H: Htot,
-          ...(seis ? { Ss: p.seismic.Ss ?? 0.3, S1: p.seismic.S1 ?? 0.1, site: p.seismic.site ?? 'D', SDS: seis.SDS, SD1: seis.SD1, Fa: seis.Fa, Fv: seis.Fv, T: seis.T, Sa: seis.Sa, R: seis.R, Ie: seis.Ie, Cd: seis.Cd } : {}),
+          ...(seis ? { standardRevision: 1 as const, SDS: seis.SDS, SD1: seis.SD1, T: seis.T, Sa: seis.Sa, R: seis.R, Ie: seis.Ie, Cd: seis.Cd,
+            ...(seismic.basinZone ? { basinZone: seismic.basinZone, basinDamping: seismic.basinDamping ?? 5 }
+              : seismic.sds != null || seismic.sd1 != null ? { spectralOverride: true }
+              : { Ss: seismic.Ss ?? 0.3, S1: seismic.S1 ?? 0.1, site: seismic.site ?? 'D', Fa: seis.Fa, Fv: seis.Fv }),
+          } : {}),
           levels: zs.slice(1).map((z, k) => ({ story: storyName(k + 1), z, W: levelW[k + 1], F: storyF[k + 1] ?? 0 })),
         } : undefined,
+        seismicInputError: seis?.tableOutOfRange ? `คาบ T = ${seis.T.toFixed(2)} วินาที อยู่นอกช่วง 0.01–6 วินาทีของตารางแอ่งกรุงเทพฯ ให้ตรวจสเปกตรัมและวิธีวิเคราะห์ของโครงการ` : undefined,
         combos: p.combos ?? 'aci',
       },
       note: [

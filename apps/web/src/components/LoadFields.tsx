@@ -1,6 +1,7 @@
-import { LIVE_LOADS, SEISMIC_SYSTEMS, WIND_ZONES, kgToKpa, type BuildingParams, type Model, type SeismicSystem, type SiteClass, type WindZone } from '@udomstr/solver';
+import { LIVE_LOADS, SEISMIC_SYSTEMS, WIND_ZONES, kgToKpa, type BangkokBasinZone, type BuildingParams, type Model, type SeismicDamping, type SeismicSystem, type SiteClass, type WindZone } from '@udomstr/solver';
 import { fmt } from '../lib/format';
 import { NumField, Seg, SelectField, Toggle } from './Fields';
+import { dptSeismicStandard } from './SeismicRegulation';
 
 type Set = <K extends keyof BuildingParams>(k: K, v: BuildingParams[K]) => void;
 const grid2 = { display: 'grid', gridTemplateColumns: 'repeat(2,minmax(0,1fr))', gap: 10 } as const;
@@ -26,6 +27,8 @@ export function LivePreset({ p, set }: { p: BuildingParams; set: Set }) {
 export function LateralFields({ p, set, model }: { p: BuildingParams; set: Set; model?: Model }) {
   const w = p.wind, s = p.seismic;
   const lat = model?.meta?.lateral;
+  const legacySpectrum = s.sds !== undefined || s.sd1 !== undefined;
+  const spectrum = s.basinZone ?? (legacySpectrum ? 'legacy' : 'mapped');
   return (
     <>
       <SelectField<NonNullable<BuildingParams['combos']>> label="การรวมน้ำหนัก (Load combination)" value={p.combos ?? 'aci'} onChange={(v) => set('combos', v)}
@@ -70,27 +73,42 @@ export function LateralFields({ p, set, model }: { p: BuildingParams; set: Set; 
         </div>
       ) : (
         <>
-          <div style={grid2}>
-            <NumField label="Ss (g) จากตารางจังหวัด" value={s.Ss ?? 0.3} min={0} max={3} onChange={(v) => set('seismic', { ...s, Ss: v })} />
-            <NumField label="S1 (g)" value={s.S1 ?? 0.1} min={0} max={2} onChange={(v) => set('seismic', { ...s, S1: v })} />
+          <SelectField<BangkokBasinZone | 'mapped' | 'legacy'> label="แหล่งสเปกตรัมแผ่นดินไหว" value={spectrum}
+            onChange={(v) => set('seismic', { ...s, basinZone: typeof v === 'number' ? v : undefined,
+              sds: v === 'legacy' ? s.sds : undefined, sd1: v === 'legacy' ? s.sd1 : undefined })}
+            options={[{ v: 'mapped', l: 'นอกแอ่งกรุงเทพฯ · กรอก Ss/S1 ตามอำเภอ' },
+              ...([1, 2, 3, 4, 5, 6, 7, 8, 9, 10] as BangkokBasinZone[]).map((zone) => ({ v: zone, l: `แอ่งกรุงเทพฯ · โซน ${zone}` })),
+              ...(legacySpectrum ? [{ v: 'legacy' as const, l: 'ค่า SDS/SD1 ที่กรอกไว้ในโครงการเดิม' }] : []),
+            ]} />
+          {spectrum === 'mapped' && <div style={grid2}>
+            <NumField label="Ss จากตารางอำเภอ" unit="g" value={s.Ss ?? 0.3} min={0} max={3} onChange={(v) => set('seismic', { ...s, Ss: v })} />
+            <NumField label="S1 จากตารางอำเภอ" unit="g" value={s.S1 ?? 0.1} min={0} max={2} onChange={(v) => set('seismic', { ...s, S1: v })} />
             <SelectField<SiteClass> label="ชั้นดิน" value={s.site ?? 'D'} onChange={(v) => set('seismic', { ...s, site: v })} options={(['A', 'B', 'C', 'D', 'E'] as SiteClass[]).map((c) => ({ v: c, l: `ประเภท ${c}` }))} />
-            <SelectField<number> label="ความสำคัญ Ie" value={s.Ie ?? 1} onChange={(v) => set('seismic', { ...s, Ie: v })} options={[{ v: 1, l: 'I, II · 1.0' }, { v: 1.25, l: 'III · 1.25' }, { v: 1.5, l: 'IV · 1.5' }]} />
-          </div>
+          </div>}
+          {s.basinZone !== undefined && <>
+            <SelectField<SeismicDamping> label="อัตราส่วนความหน่วงของโครงสร้าง" value={s.basinDamping ?? 5} onChange={(basinDamping) => set('seismic', { ...s, basinDamping })}
+              options={[{ v: 5, l: '5% · ตาราง 1.4-5' }, { v: 2.5, l: '2.5% · ตาราง 1.4-4' }]} />
+            <p className="dim" style={note}>เลือกโซนตามตำแหน่งจริงในรูป 1.4-5 โปรแกรมประมาณ Sa ระหว่างจุดในตารางแบบเชิงเส้นสำหรับคาบ 0.01–6 วินาที</p>
+          </>}
+          <SelectField<number> label="ความสำคัญ Ie" value={s.Ie ?? 1} onChange={(v) => set('seismic', { ...s, Ie: v })} options={[{ v: 1, l: 'I, II · 1.0' }, { v: 1.25, l: 'III · 1.25' }, { v: 1.5, l: 'IV · 1.5' }]} />
           <SelectField<SeismicSystem> label="ระบบโครงสร้าง (R)" value={s.system ?? 'rc-imf'} onChange={(v) => set('seismic', { ...s, system: v })} options={(Object.keys(SEISMIC_SYSTEMS) as SeismicSystem[]).map((k) => ({ v: k, l: `${SEISMIC_SYSTEMS[k].label} · R ${SEISMIC_SYSTEMS[k].R}` }))} />
-          <Toggle label="แอ่งกรุงเทพฯ: ใส่ SDS, SD1 จากตารางโซนเอง" checked={s.sds !== undefined} onChange={(v) => set('seismic', { ...s, sds: v ? 0.3 : undefined, sd1: v ? 0.4 : undefined })} />
-          {s.sds !== undefined && (
+          {spectrum === 'legacy' && <>
+            <p className="warn">โครงการเดิมใช้ค่า SDS/SD1 ที่กรอกเองกับกราฟนอกแอ่ง หากอาคารอยู่ในแอ่งกรุงเทพฯ ให้เลือกโซนตามรูป 1.4-5</p>
             <div style={grid2}>
-              <NumField label="SDS (g)" value={s.sds} min={0} max={3} onChange={(v) => set('seismic', { ...s, sds: v })} />
+              <NumField label="SDS (g)" value={s.sds ?? 0} min={0} max={3} onChange={(v) => set('seismic', { ...s, sds: v })} />
               <NumField label="SD1 (g)" value={s.sd1 ?? 0} min={0} max={3} onChange={(v) => set('seismic', { ...s, sd1: v })} />
             </div>
-          )}
-          <p className="dim" style={note}>SDS = ⅔FaSs · SD1 = ⅔FvS1 · T = 0.02H (คสล.) · Cs = Sa(T)·Ie/R ≥ 0.01 · F = V·w·hᵏ/Σw·hᵏ ใส่ค่า Ss, S1 ตามตารางของจังหวัดในมาตรฐาน</p>
+          </>}
+          <p className="dim" style={note}>วิธีแรงสถิตเทียบเท่า · T ตามวิธี ก ข้อ 3.3 · Cs = max(0.01, Sa(T)·Ie/R) · V = Cs·W ตรวจสิทธิ์การใช้วิธีตามตาราง 2.7-1 <a href={dptSeismicStandard} target="_blank" rel="noreferrer">มยผ. ฉบับปรับปรุงครั้งที่ 1</a></p>
+          {lat?.seismicInputError && <p className="warn" role="alert">{lat.seismicInputError}</p>}
         </>
       )}
       {lat?.seismic && (
         <div className="eq" style={{ fontFamily: 'var(--mono)', fontSize: 12.5, padding: 10, borderRadius: 8, background: 'var(--bg2)', border: '1px solid var(--line)', whiteSpace: 'pre-wrap' }}>
           {[
-            lat.seismic.SDS !== undefined ? `Fa ${fmt(lat.seismic.Fa ?? 0, 2)} · Fv ${fmt(lat.seismic.Fv ?? 0, 2)} · SDS ${fmt(lat.seismic.SDS, 3)} g · SD1 ${fmt(lat.seismic.SD1 ?? 0, 3)} g` : '',
+            lat.seismic.basinZone ? `แอ่งกรุงเทพฯ โซน ${lat.seismic.basinZone} · ความหน่วง ${lat.seismic.basinDamping}%` : '',
+            lat.seismic.Fa !== undefined ? `Fa ${fmt(lat.seismic.Fa, 2)} · Fv ${fmt(lat.seismic.Fv ?? 0, 2)}` : '',
+            lat.seismic.SDS !== undefined ? `SDS ${fmt(lat.seismic.SDS, 3)} g · SD1 ${fmt(lat.seismic.SD1 ?? 0, 3)} g` : '',
             lat.seismic.T !== undefined ? `H ${fmt(lat.seismic.H, 1)} m · T ${fmt(lat.seismic.T, 2)} s · Sa ${fmt(lat.seismic.Sa ?? 0, 3)} g · R ${lat.seismic.R} · Ie ${lat.seismic.Ie}` : '',
             `Cs ${fmt(lat.seismic.Cs, 4)} · k ${fmt(lat.seismic.k, 2)} · W ${fmt(lat.seismic.W, 0)} kN · V ${fmt(lat.seismic.V, 1)} kN`,
           ].filter(Boolean).join('\n')}

@@ -23,6 +23,7 @@ import OpDialog, { type DialogKind } from '../components/OpDialog';
 import { AnalysisPanel, BenchPanel, DesignPanel, GroupsPanel, LoadsPanel, MaterialsPanel, ModelPanel, ModulesPanel } from '../components/Panels';
 import Report from '../components/Report';
 import ResultsDock, { type DisplacementAxis, type ResultLayer, type ResultSource } from '../components/ResultsDock';
+import SeismicRegulation from '../components/SeismicRegulation';
 import { SlabFields, ptScope } from '../components/SlabFields';
 import { continuousBeamLine } from '../lib/beamPattern';
 import { checkModel } from '../lib/checkModel';
@@ -40,7 +41,7 @@ import { FORCE_LABEL, fmt } from '../lib/format';
 import type { Theme } from '../lib/theme';
 import { UNIT_SYS, unitOf, type UnitSys } from '../lib/units';
 
-type Form = 'foundations' | 'modelCheck' | 'massSource' | 'ptLayout' | 'memberLoads' | 'lateral' | 'roof' | 'loadDefinitions' | 'memberName' | 'reactions' | 'model' | 'grid' | 'materials' | 'sections' | 'loads' | 'groups' | 'analysis' | 'bench' | 'modules' | 'shortcuts' | 'about' | 'plans' | 'checks' | 'ai' | 'slabs' | 'start';
+type Form = 'foundations' | 'modelCheck' | 'massSource' | 'ptLayout' | 'memberLoads' | 'lateral' | 'roof' | 'loadDefinitions' | 'memberName' | 'reactions' | 'model' | 'grid' | 'materials' | 'sections' | 'loads' | 'groups' | 'analysis' | 'bench' | 'modules' | 'shortcuts' | 'about' | 'plans' | 'checks' | 'ai' | 'slabs' | 'start' | 'seismicRegulation';
 type ColorMode = 'type' | 'section' | 'group' | 'custom';
 type SlabDraw = { type: 'two-way' | 'one-way-x' | 'one-way-y' | 'post-tensioned'; t: number; sdl: number; ll: number };
 const START_SEEN = 'ucc.start.seen';
@@ -587,6 +588,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
       { label: 'วัสดุ · มาตรฐาน · น้ำหนักอาคาร…', run: () => openForm('materials') },
       { label: 'หน้าตัด (Frame Sections)…', run: () => openForm('sections') },
       { label: 'น้ำหนักบรรทุก ลม แผ่นดินไหว…', run: () => openForm('loads') },
+      { label: 'แผ่นดินไหว · คัดกรองกฎกระทรวง 2564…', run: () => { closeForm('loads'); openForm('seismicRegulation'); } },
       { label: 'Load Cases / Load Combinations…', run: () => openForm('loadDefinitions') },
       { label: 'กลุ่มชิ้นส่วน (Groups)…', run: () => openForm('groups') },
       { label: 'หลังคาจั่ว…', run: () => openForm('roof'), disabled: !!imported },
@@ -941,6 +943,11 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
       </FloatWin>}
       {forms.includes('loadDefinitions') && <FloatWin title="Define Loads" onClose={() => closeForm('loadDefinitions')} x={130} y={108} width={420}>
         <LoadDefinitions model={full} onApply={addOp} />
+      </FloatWin>}
+      {forms.includes('seismicRegulation') && <FloatWin title="คัดกรองกฎกระทรวงแผ่นดินไหว พ.ศ. 2564" onClose={() => closeForm('seismicRegulation')} x={95} y={112} width={525}>
+        <SeismicRegulation input={params.seismicRegulation}
+          modelHeight={!imported ? params.storyHeights.reduce((sum, height) => sum + height, params.gableRise ?? 0) : undefined}
+          modelStories={!imported ? params.storyHeights.length : undefined} onChange={(input) => set('seismicRegulation', input)} />
       </FloatWin>}
       {forms.includes('memberName') && nameTarget && <FloatWin title="ตั้งชื่อชิ้นส่วน" onClose={() => closeForm('memberName')} x={130} y={108} width={360}>
         <label className="field">ชื่อสำหรับ {nameTarget} <input className="input" value={memberName} onChange={(e) => setMemberName(e.target.value)} /></label>

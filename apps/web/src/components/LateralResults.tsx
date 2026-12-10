@@ -30,7 +30,9 @@ export default function LateralResults({ model, caseId, onCase }: { model: Model
       {wind.method === 'dpt1311' && <p>p มาจาก Iw × q × Ce × Cg × Cp โดยรวมด้านรับลมและด้านหลังอาคาร</p>}
     </>}
     {seismic && <>
-      <p>ที่มา {seismic.method === 'thai' ? 'มยผ. 1301/1302-61 วิธีแรงสถิตเทียบเท่า' : 'ค่า Cs และ k ที่ผู้ใช้กำหนด'}</p>
+      <p>ที่มา {seismic.method === 'thai' ? `มยผ. 1301/1302-61${seismic.standardRevision ? ' ฉบับปรับปรุงครั้งที่ 1' : ''} · วิธีแรงสถิตเทียบเท่า` : 'ค่า Cs และ k ที่ผู้ใช้กำหนด'}</p>
+      {seismic.basinZone && <p>แอ่งกรุงเทพฯ โซน {seismic.basinZone} · ความหน่วง {seismic.basinDamping}% · ตาราง {seismic.basinDamping === 2.5 ? '1.4-4' : '1.4-5'}</p>}
+      {seismic.spectralOverride && <p>ใช้ค่า SDS/SD1 ที่ผู้ใช้ระบุและรูป 1.4-1 หรือ 1.4-2 สำหรับอาคารนอกแอ่งกรุงเทพฯ</p>}
       {seismic.Ss != null && <p className="num">Ss {fmt(seismic.Ss, 3)} g · S1 {fmt(seismic.S1 ?? NaN, 3)} g · ชั้นดิน {seismic.site}</p>}
       {seismic.SDS != null && <p className="num">SDS {fmt(seismic.SDS, 3)} g · SD1 {fmt(seismic.SD1 ?? NaN, 3)} g · T {fmt(seismic.T ?? NaN, 2)} s · Sa {fmt(seismic.Sa ?? NaN, 3)} g · R {seismic.R} · Ie {seismic.Ie}</p>}
       <p className="num">V = Cs × W = {fmt(seismic.Cs, 4)} × {fmt(seismic.W, 2)} = {fmt(seismic.V, 2)} kN</p>

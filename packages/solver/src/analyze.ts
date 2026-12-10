@@ -203,6 +203,7 @@ export function rcmOrder(n: number, edges: (add: (a: number, b: number) => void)
 }
 
 export function analyze(model: Model): AnalysisResult {
+  if (model.meta?.lateral?.seismicInputError) throw new ModelError(model.meta.lateral.seismicInputError);
   const t0 = now();
   const warnings: string[] = [];
   const nodeIndex = new Map<string, number>();
