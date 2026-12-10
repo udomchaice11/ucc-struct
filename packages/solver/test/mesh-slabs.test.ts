@@ -76,4 +76,28 @@ describe('conforming floor model', () => {
     expect(b.shells).toBeUndefined();
     expect(b.members.map((m) => m.id)).toEqual(base.members.map((m) => m.id));
   });
+
+  it('converges the centre deflection of a beamless PT slab under mesh refinement', () => {
+    const base = generateBuilding({ ...defaultBuilding, xSpans: [4], ySpans: [4], storyHeights: [3.5], diaphragm: false,
+      cantilever: { xNeg: 0, xPos: 0, yNeg: 0, yPos: 0 } });
+    const panel = base.meta!.slabs![0];
+    base.nodes.push({ id: 'probe', x: 2, y: 2, z: 3.5 });
+    const widths = [1, 0.5, 0.25, 0.2];
+    const response = widths.map((size) => {
+      const { model, warnings } = applyOps(base, [
+        { op: 'delete', members: base.members.filter((m) => m.kind === 'beam').map((m) => m.id) },
+        { op: 'slabDelete', ids: [panel.id] },
+        { op: 'slab', ...panel, id: 'PT2', type: 'post-tensioned', t: 0.2, sdl: 0, ll: 0, mesh: { size } },
+        { op: 'ptLayout', slab: 'PT2', layout: { ...layout, system: 'flat-plate', drop: undefined } },
+      ]);
+      expect(warnings).toEqual([]);
+      const result = analyze(model, undefined, { solver: 'sparse' });
+      const probe = model.nodes.findIndex((n) => n.id === 'probe');
+      return result.cases.PT.disp[probe * 6 + 2];
+    });
+    const reference = response[3];
+    expect(Math.abs(reference)).toBeGreaterThan(1e-6);
+    expect(Math.abs(response[2] - reference)).toBeLessThan(Math.abs(response[0] - reference));
+    expect(Math.abs((response[2] - reference) / reference)).toBeLessThan(0.05);
+  });
 });

@@ -118,6 +118,17 @@ export function rectSection(id: string, name: string, b: number, h: number): Sec
   return { id, name, A: b * h, I33: (b * h ** 3) / 12, I22: (h * b ** 3) / 12, J: beta * a * c ** 3, shape: { kind: 'rect', b, h } };
 }
 
+/** Gross T properties for linear frame analysis. centroid is measured from the web bottom. */
+export function teeSection(id: string, name: string, b: number, h: number, bf: number, tf: number): Section {
+  if (![b, h, bf, tf].every((v) => Number.isFinite(v) && v > 0) || bf <= b || tf >= h) throw new Error('ตรวจความกว้างปีกและความหนาปีกตัว T');
+  const web = rectSection('', '', b, h - tf), flange = rectSection('', '', bf, tf);
+  const yw = (h - tf) / 2, yf = h - tf / 2;
+  const A = web.A + flange.A;
+  const centroid = (web.A * yw + flange.A * yf) / A;
+  const I33 = web.I33 + web.A * (yw - centroid) ** 2 + flange.I33 + flange.A * (yf - centroid) ** 2;
+  return { id, name, A, I33, I22: web.I22 + flange.I22, J: web.J + flange.J, shape: { kind: 'tee', b, h, bf, tf, centroid } };
+}
+
 export const sectionName = (prefix: string, b: number, h: number) => `${prefix}${Math.round(b * 100)}x${Math.round(h * 100)}`;
 
 /** Trapezoid along a member of length L: zero at both ends rising over length r to peak q. */

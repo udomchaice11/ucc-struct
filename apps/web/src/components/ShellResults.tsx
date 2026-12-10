@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { floorShellSectionCut, type FloorShellCut, type LoadResult, type Model, type ShellForces } from '@udomstr/solver';
 import { fmt } from '../lib/format';
 import { UNIT_SYS, type UnitSys } from '../lib/units';
@@ -13,8 +13,9 @@ export function shellValue(result: ShellForces, component: ShellComponent) {
   return (result[3] + result[4]) / 2 + Math.hypot((result[3] - result[4]) / 2, result[5]);
 }
 
-export default function ShellResults({ model, result, component, onComponent, units }: {
-  model: Model; result: LoadResult | null; component: ShellComponent; onComponent: (value: ShellComponent) => void; units: UnitSys;
+export default function ShellResults({ model, result, component, onComponent, onCut, units }: {
+  model: Model; result: LoadResult | null; component: ShellComponent; onComponent: (value: ShellComponent) => void;
+  onCut: (cut?: FloorShellCut) => void; units: UnitSys;
 }) {
   const U = UNIT_SYS[units];
   const unit = component.startsWith('M') ? `${U.M}/m` : `${U.F}/m`;
@@ -47,12 +48,12 @@ export default function ShellResults({ model, result, component, onComponent, un
           <td className="num">{fmt(value.min * U.f, U.d)}</td><td className="num">{fmt(value.max * U.f, U.d)}</td>
         </tr>)}</tbody>
       </table>
-      {result && (model.meta?.slabs ?? []).some((panel) => panel.mesh) && <SectionCut model={model} result={result} units={units} />}
+      {result && (model.meta?.slabs ?? []).some((panel) => panel.mesh) && <SectionCut model={model} result={result} onCut={onCut} units={units} />}
     </> : <p>เลือกผลจากรอบวิเคราะห์ 3D เพื่อดู contour ของ Shell</p>}
   </>;
 }
 
-function SectionCut({ model, result, units }: { model: Model; result: LoadResult; units: UnitSys }) {
+function SectionCut({ model, result, onCut, units }: { model: Model; result: LoadResult; onCut: (cut?: FloorShellCut) => void; units: UnitSys }) {
   const U = UNIT_SYS[units];
   const panels = (model.meta?.slabs ?? []).filter((panel) => panel.mesh);
   const levels = [...new Set(panels.map((p) => p.z))].sort((a, b) => a - b);
@@ -67,6 +68,10 @@ function SectionCut({ model, result, units }: { model: Model; result: LoadResult
   const [open, setOpen] = useState(false);
   const cut = levels.includes(draft.level) ? draft : defaults(levels[levels.length - 1], draft.axis);
   const section = useMemo(() => open ? floorShellSectionCut(model, result, cut) : null, [open, model, result, cut]);
+  const { axis, at, level, from, to } = cut;
+  const showCut = !!section;
+  useEffect(() => { onCut(showCut ? { axis, at, level, from, to } : undefined); }, [onCut, showCut, axis, at, level, from, to]);
+  useEffect(() => () => onCut(undefined), [onCut]);
   const value = (n: number) => fmt(n * U.f, U.d);
   return <details onToggle={(event) => setOpen(event.currentTarget.open)}>
     <summary>แรงรวมตามหน้าตัดพื้น Shell</summary>

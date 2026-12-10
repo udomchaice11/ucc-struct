@@ -107,7 +107,9 @@ export function memberStress(model: Model, st: Stations, memberId: string): numb
   const m = lk.member.get(memberId)!;
   const sec = lk.section.get(m.section)!;
   const b = sec.shape?.b ?? Math.sqrt(sec.A), h = sec.shape?.h ?? Math.sqrt(sec.A);
-  const S33 = sec.I33 / (h / 2), S22 = sec.I22 / (b / 2);
+  const tee = sec.shape?.kind === 'tee' ? sec.shape : undefined;
+  const S33 = sec.I33 / (tee ? Math.max(tee.centroid, h - tee.centroid) : h / 2);
+  const S22 = sec.I22 / ((tee?.bf ?? b) / 2);
   let mx = 0;
   for (let k = 0; k < st.s.length; k++) mx = Math.max(mx, Math.abs(st.N[k]) / sec.A + Math.abs(st.M3[k]) / S33 + Math.abs(st.M2[k]) / S22);
   return mx;

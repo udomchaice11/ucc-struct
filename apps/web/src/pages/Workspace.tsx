@@ -5,7 +5,7 @@ import {
 } from 'lucide-react';
 import {
   applyOps, memberExtreme, memberStations, CONCRETE_DESIGN_CODES, defaultBuilding, designAll, emptyBuilding, canMeshSlab, findBay, findSlabGridBay, floorModel, generateBuilding, io, normalizeParams, panelEdgeLoads,
-  type AnalysisLocation, type BeamDesign, type BuildingParams, type LinearSolver, type ConcreteDesignCode, type DesignSummary, type Model, type Op, type Status,
+  type AnalysisLocation, type BeamDesign, type BuildingParams, type FloorShellCut, type LinearSolver, type ConcreteDesignCode, type DesignSummary, type Model, type Op, type Status,
 } from '@udomstr/solver';
 import { api, type Backend, type User } from '../api';
 import { APP_VERSION, DEVELOPER_NAME, Logo } from '../components/Brand';
@@ -137,6 +137,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
   const [shellWinkler, setShellWinkler] = useState(0);
   const [shellRefine, setShellRefine] = useState(true);
   const [shellComponent, setShellComponent] = useState<ShellComponent>('M11');
+  const [shellCut, setShellCut] = useState<FloorShellCut>();
   const [slabDraw, setSlabDraw] = useState<SlabDraw>({ type: 'two-way', t: 0.12, sdl: 0, ll: 0 });
   const [serverAi, setServerAi] = useState(false);
   const [paneDisplays, setPaneDisplays] = useState<[PaneDisplay, PaneDisplay]>(() => [freshPane(), freshPane()]);
@@ -256,6 +257,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
   const [secondOrderKey, setSecondOrderKey] = useState('');
   const [modeIndex, setModeIndex] = useState(0);
   const [modalPlaying, setModalPlaying] = useState(false);
+  const [deformationPlaying, setDeformationPlaying] = useState(false);
   const modesToRun = runDim === 'XY' ? 0 : modalCount;
   const [hadResults, setHadResults] = useState(false);
   const runModel = useMemo(() => analysisSubset(model, runCases), [model, runCases]);
@@ -278,7 +280,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
     setRequestedRun(null);
     setCompletedRun(null);
     setDesignOn(false);
-    closeForm('modal'); closeForm('spectrum'); setModeIndex(0); setModalPlaying(false);
+    closeForm('modal'); closeForm('spectrum'); setModeIndex(0); setModalPlaying(false); setDeformationPlaying(false);
     setPaneDisplays((state) => state.map((pane) => ({ ...pane, display: 'none', displacement: undefined })) as [PaneDisplay, PaneDisplay]);
     setReport(false);
   };
@@ -427,6 +429,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
       closeForm('reactions'); closeForm('lateral'); closeForm('memberLoads');
     }
     setDisplacement(axis);
+    setDeformationPlaying(false);
     setDisplay(next);
     setShowResults(true);
   };
@@ -677,6 +680,10 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
     try {
       if (['s2k', 'b2k', 'e2k', 'mgt', 'mct'].includes(kind) && full.shells?.length) {
         throw new Error('รูปแบบนี้ยังส่งออก Shell จาก UCC ไม่ได้');
+      }
+      if (['s2k', 'b2k', 'e2k', 'mgt', 'mct', 'dae', 'ifc'].includes(kind)) {
+        const tees = new Set(full.sections.filter((section) => section.shape?.kind === 'tee').map((section) => section.id));
+        if (full.members.some((member) => tees.has(member.section))) throw new Error('รูปแบบนี้ยังส่งออกหน้าตัดตัว T จาก UCC ไม่ได้');
       }
       if (['s2k', 'b2k', 'e2k', 'mgt', 'mct'].includes(kind) && full.supports.some((support) => support.spring?.some((k) => k > 0))) {
         throw new Error('ตัวส่งออกรูปแบบนี้ยังไม่รองรับความแข็งสปริงจุดต่อ บันทึกโปรเจกต์ใน UCC เพื่อเก็บโมเดลพร้อมสปริง');
@@ -984,6 +991,13 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
     ] },
     { label: 'Display', items: [
       ...DISPLAYS.map((d) => ({ label: d.label, checked: display === d.id, run: () => (d.id === 'design' ? startDesign() : chooseView(d.id)) })),
+      { label: 'เล่นภาพเคลื่อนไหวรูปเสียรูป 3D', checked: deformationPlaying, disabled: xy || !result, run: () => {
+        if (deformationPlaying) { setDeformationPlaying(false); return; }
+        closeForm('modal'); closeForm('reactions'); closeForm('memberLoads'); closeForm('lateral');
+        const choice = paneDisplays[active].choice;
+        setPaneDisplays((state) => changePane(state, 0, { display: 'deformed', choice }));
+        open3d(); setDeformationPlaying(true);
+      } },
       { sep: true },
       { label: 'ที่มาและลูกศรแรงลม / แผ่นดินไหว…', checked: forms.includes('lateral'), run: () => {
         if (forms.includes('lateral')) closeForm('lateral');
@@ -1068,10 +1082,13 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
     const { value } = paneResult(pane);
     const overlay = overlayPane === win;
     const options = paneOpts[win];
-    return <Viewport model={full} result={value} display={pane.display} scale={scales[win]} selected={selected} labelDensity={densities[win]} onSelect={onPick} view={win === 1 ? 'top' : views[win]} units={units}
+    const animation = win === 0 && deformationPlaying && !forms.includes('modal') && value ? value : undefined;
+    return <Viewport model={full} result={value} display={animation ? 'none' : pane.display} scale={scales[win]} selected={selected} labelDensity={densities[win]} onSelect={onPick} view={win === 1 ? 'top' : views[win]} units={units}
       modalShape={win === 0 && forms.includes('modal') ? a?.modal?.modes[modeIndex]?.displacement : undefined} modalPlaying={win === 0 && forms.includes('modal') && modalPlaying}
+      animatedResult={animation}
       lateralCase={overlay && forms.includes('lateral') ? lateralCase : undefined} displacement={pane.display === 'none' ? pane.displacement : undefined}
       shellComponent={forms.includes('shellResults') ? shellComponent : undefined} shellResult={forms.includes('shellResults') ? result : undefined}
+      shellCut={forms.includes('shellResults') ? shellCut : undefined}
       resultModel={model} slabGrid={paneGrid[win]} isolate={isolated[win]} zoomSelection={zoom[win]}
       appliedCase={overlay && forms.includes('memberLoads') && showAppliedLoads ? appliedCaseId : undefined} appliedMode={appliedMode}
       reactionView={overlay && forms.includes('reactions') ? reactionView : undefined} viewNonce={nonce[win]}
@@ -1488,7 +1505,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
         <AiPanel backend={backend} serverAi={serverAi} params={params} model={full} imported={!!imported} onApply={applyAi} />
       </FloatWin>}
       {forms.includes('shellResults') && hasShell && <FloatWin title="ผล Shell" centered width={440} onClose={() => closeForm('shellResults')}>
-        <ShellResults model={model} result={result} component={shellComponent} onComponent={setShellComponent} units={units} />
+        <ShellResults model={model} result={result} component={shellComponent} onComponent={setShellComponent} onCut={setShellCut} units={units} />
       </FloatWin>}
       {forms.includes('shellWalls') && <FloatWin title="ผนังและแกน Core (Shell)" centered width={460} onClose={() => closeForm('shellWalls')}>
         <ShellWallsForm model={full} level={pz} onApply={(wall) => {

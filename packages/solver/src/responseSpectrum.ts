@@ -1,3 +1,4 @@
+import { elasticFrameEndRecovery } from './analyze';
 import { dptSpectrumSa, thaiSeismic, type ThaiSeismicInput } from './thai';
 import type { ModalResult, Model } from './types';
 
@@ -26,6 +27,8 @@ export interface SpectrumDirection {
   modalBaseShear: number;
   scaledBaseShear: number;
   scale: number;
+  /** SF × I/R for ordinary member force components. */
+  forceFactor: number;
   storeys: { name: string; z: number; displacement: number; drift?: number; driftRatio?: number }[];
 }
 
@@ -51,6 +54,26 @@ function combinePeak(values: ArrayLike<number>, correlation?: Float64Array[]) {
     if (correlation) for (let j = 0; j < i; j++) total += 2 * values[i] * values[j] * correlation[i][j];
   }
   return Math.sqrt(Math.max(0, total));
+}
+
+export function responseSpectrumFramePeaks(model: Model, modal: ModalResult, result: SpectrumResult, axis: 'X' | 'Y', memberId: string) {
+  const direction = result.directions.find((item) => item.axis === axis);
+  const member = model.members.find((item) => item.id === memberId);
+  if (!direction || !member || direction.modes.length !== modal.modes.length) return null;
+  const recover = elasticFrameEndRecovery(model, memberId);
+  const q = axis === 'X' ? 0 : 1;
+  const correlation = result.method === 'CQC' ? direction.modes.map((mode, i) => Float64Array.from({ length: i }, (_, j) =>
+    cqcCorrelation(mode.period, direction.modes[j].period, result.damping / 100))) : undefined;
+  const values = modal.modes.map((mode, i) => {
+    const factor = direction.modes[i].Sa * GRAVITY * (mode.period / (2 * Math.PI)) ** 2 * (mode.participation[q] ?? 0);
+    return recover(mode.displacement).map((f) => f * factor);
+  });
+  const elastic = Array.from({ length: 12 }, (_, component) => combinePeak(values.map((mode) => mode[component]), correlation));
+  const a = model.nodes.find((node) => node.id === member.i)!, b = model.nodes.find((node) => node.id === member.j)!;
+  const vertical = member.kind === 'column' || (Math.abs(a.z - b.z) > STOREY_TOLERANCE
+    && Math.hypot(a.x - b.x, a.y - b.y) <= STOREY_TOLERANCE);
+  const scaled = elastic.map((value, i) => vertical && (i % 6 === 1 || i % 6 === 2) ? undefined : value * direction.forceFactor);
+  return { elastic, scaled, vertical };
 }
 
 /** Translational RSA summary for one previously solved 3D model. Quantities are component peak magnitudes. */
@@ -94,13 +117,33 @@ export function thaiResponseSpectrum(
       levelByJoint[i] = level;
     }
   }
-  const columnPairs: [number, number][][] = levels.map(() => []);
+  const up = new Map<number, Set<number>>();
+  const addVertical = (i: number, j: number) => {
+    if (nodes[i].z > nodes[j].z) [i, j] = [j, i];
+    if (nodes[j].z - nodes[i].z < STOREY_TOLERANCE) return;
+    const edges = up.get(i) ?? new Set<number>();
+    edges.add(j); up.set(i, edges);
+  };
   for (const member of model.members) {
     const i = jointById.get(member.i), j = jointById.get(member.j);
     if (i === undefined || j === undefined) continue;
     if (member.kind !== 'column' && Math.hypot(nodes[i].x - nodes[j].x, nodes[i].y - nodes[j].y) > STOREY_TOLERANCE) continue;
-    const lower = Math.min(levelByJoint[i], levelByJoint[j]), upper = Math.max(levelByJoint[i], levelByJoint[j]);
-    if (lower >= 0 && upper === lower + 1) columnPairs[upper].push([i, j]);
+    addVertical(i, j);
+  }
+  for (const shell of model.shells ?? []) for (let k = 0; k < 4; k++) {
+    const i = jointById.get(shell.nodes[k]), j = jointById.get(shell.nodes[(k + 1) % 4]);
+    if (i !== undefined && j !== undefined && Math.hypot(nodes[i].x - nodes[j].x, nodes[i].y - nodes[j].y) <= STOREY_TOLERANCE) addVertical(i, j);
+  }
+  const columnPairs: [number, number][][] = levels.map(() => []);
+  for (let k = 1; k < levels.length; k++) for (const base of jointsByLevel[k - 1]) {
+    const next = [...(up.get(base) ?? [])], visited = new Set<number>();
+    while (next.length) {
+      const node = next.pop()!;
+      if (visited.has(node) || nodes[node].z > levels[k].z + STOREY_TOLERANCE) continue;
+      visited.add(node);
+      if (levelByJoint[node] === k) columnPairs[k].push([base, node]);
+      else for (const higher of up.get(node) ?? []) next.push(higher);
+    }
   }
 
   const warnings: string[] = [];
@@ -151,7 +194,7 @@ export function thaiResponseSpectrum(
       return [{ name, z, displacement, drift, driftRatio: drift / (z - levels[k - 1].z) }];
     });
     directions.push({ axis, modes: contributions, referenceMode: reference.number, modalPeriod, staticPeriod, effectiveWeight, massRatio,
-      staticBaseShear, minimumBaseShear, modalBaseShear, scaledBaseShear: scale * modalBaseShear, scale, storeys });
+      staticBaseShear, minimumBaseShear, modalBaseShear, scaledBaseShear: scale * modalBaseShear, scale, forceFactor: scale * criteria.Ie / criteria.R, storeys });
   }
   if (!directions.length) throw new Error('ไม่พบโหมดที่มีมวลมีส่วนร่วมในแนวราบ');
   return { method, closeModes, damping, approximatePeriod: criteria.T, directions, warnings };

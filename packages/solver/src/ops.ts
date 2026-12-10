@@ -1,5 +1,5 @@
 import { memberAxes, memberEnds, type Vec3 } from './frame';
-import { rectSection, sectionName } from './generate';
+import { rectSection, sectionName, teeSection } from './generate';
 import { applyPtFrameLoads } from './ptLoads';
 import { validPtProfile } from './ptProfile';
 import { applyMassSource } from './massSource';
@@ -24,7 +24,7 @@ export type Op =
   | { op: 'divide'; members: string[]; n: number }
   | { op: 'merge'; a: string; b: string }
   | { op: 'release'; members: string[]; end: 'i' | 'j' | 'both'; dofs: ReleaseDof[]; on: boolean }
-  | { op: 'section'; members: string[]; b: number; h: number }
+  | { op: 'section'; members: string[]; b: number; h: number; flange?: { width: number; thickness: number } }
   | { op: 'sectionRef'; members: string[]; section: string }
   | { op: 'columnOnBeam'; member: string; at: number; b: number; h: number }
   | { op: 'upturn'; members: string[]; on: boolean }
@@ -427,10 +427,18 @@ export function applyOps(base: Model, ops: Op[]): { model: Model; warnings: stri
         break;
       }
       case 'section': {
+        let tee: ReturnType<typeof teeSection> | undefined;
+        if (o.flange) {
+          const { width, thickness } = o.flange;
+          const id = `T:${o.b}/${o.h}/${width}/${thickness}`;
+          try { tee = teeSection(id, `T ${o.b}×${o.h} · ปีก ${width}×${thickness} m`, o.b, o.h, width, thickness); }
+          catch (error) { warnings.push((error as Error).message); break; }
+          if (!m.sections.some((section) => section.id === id)) m.sections.push(tee);
+        }
         for (const id of o.members) {
           const mem = m.members.find((x) => x.id === id);
           if (!mem) { warnings.push(`หน้าตัด: ไม่พบ ${id}`); continue; }
-          mem.section = ensureSection(m, o.b, o.h, mem.kind === 'column' ? 'C' : 'B');
+          mem.section = tee?.id ?? ensureSection(m, o.b, o.h, mem.kind === 'column' ? 'C' : 'B');
         }
         break;
       }

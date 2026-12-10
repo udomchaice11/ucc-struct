@@ -4,7 +4,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js';
 import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js';
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
-import { foundationLoads, memberEnds, memberExtreme, memberSectionForces, memberStations, memberStress, type ForceKey, type LoadResult, type Model, type Stations, type Status } from '@udomstr/solver';
+import { foundationLoads, memberAxes, memberEnds, memberExtreme, memberSectionForces, memberStations, memberStress, type FloorShellCut, type ForceKey, type LoadResult, type Model, type Stations, type Status } from '@udomstr/solver';
 import { slabLoadForCase } from '../lib/appliedLoads';
 import { fmt } from '../lib/format';
 import { UNIT_SYS, unitOf, type UnitSys } from '../lib/units';
@@ -29,8 +29,10 @@ export interface ViewportProps {
   result: LoadResult | null;
   shellResult?: LoadResult | null;
   shellComponent?: ShellComponent;
+  shellCut?: FloorShellCut;
   modalShape?: Float64Array;
   modalPlaying?: boolean;
+  animatedResult?: LoadResult;
   units?: UnitSys;
   reactionView?: ReactionView;
   lateralCase?: string;
@@ -158,6 +160,9 @@ class Ctl {
   theme: 'light' | 'dark' = 'light';
   userMoved = false;
   lastAspect = 0;
+  private viewDirty = true;
+  private movingView = false;
+  private largeExtrusion?: { solids: THREE.Group; wire: THREE.LineSegments };
 
   constructor(public host: HTMLDivElement, hero: boolean) {
     this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: 'high-performance' });
@@ -181,7 +186,8 @@ class Ctl {
     this.camera.up.set(0, 0, 1);
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = true;
-    this.controls.addEventListener('start', () => { this.userMoved = true; });
+    this.controls.addEventListener('start', () => { this.userMoved = true; this.movingView = true; });
+    this.controls.addEventListener('end', () => { this.movingView = false; });
     this.controls.dampingFactor = 0.08;
     if (hero) {
       this.controls.autoRotate = true;
@@ -208,9 +214,21 @@ class Ctl {
     el.addEventListener('pointercancel', () => { this.down = null; this.snapTag.hidden = this.rubberBand.hidden = this.selectionBox.hidden = this.forceTip.hidden = true; });
     const loop = () => {
       this.raf = requestAnimationFrame(loop);
-      this.controls.update();
-      if (this.props?.modalPlaying) this.drawMode(Math.sin(performance.now() * Math.PI / 850));
-      this.draw();
+      const moving = this.controls.update();
+      const animated = this.props?.modalPlaying || this.props?.animatedResult;
+      if (animated) {
+        const phase = performance.now() * Math.PI / 850;
+        this.drawMode(this.props.animatedResult ? (1 - Math.cos(phase)) / 2 : Math.sin(phase));
+      }
+      if (this.largeExtrusion) {
+        const { solids, wire } = this.largeExtrusion;
+        const simplify = this.movingView || moving || !!animated;
+        if (wire.visible !== simplify) { wire.visible = simplify; solids.visible = !simplify; this.viewDirty = true; }
+      }
+      if (!this.largeExtrusion || moving || animated || this.viewDirty || this.labelsDirty) {
+        this.draw();
+        this.viewDirty = false;
+      }
     };
     loop();
   }
@@ -474,6 +492,7 @@ class Ctl {
     this.renderer.domElement.style.width = '100%';
     this.renderer.domElement.style.height = '100%';
     this.labelsDirty = true;
+    this.viewDirty = true;
     this.camera.aspect = this.w / this.h;
     this.camera.updateProjectionMatrix();
     for (const m of this.mats) m.resolution.set(this.w, this.h);
@@ -497,6 +516,7 @@ class Ctl {
   clear(group: THREE.Group) {
     this.labelsDirty = true;
     group.traverse((o) => {
+      if (o instanceof THREE.InstancedMesh) o.dispose();
       const any = o as THREE.Mesh;
       any.geometry?.dispose?.();
       const mat = any.material as THREE.Material | THREE.Material[] | undefined;
@@ -528,6 +548,7 @@ class Ctl {
   update(props: ViewportProps) {
     const prev = this.props;
     this.props = props;
+    this.viewDirty = true;
     if (prev?.display !== props.display || prev?.result !== props.result || prev?.mode !== props.mode || prev?.clipZ !== props.clipZ) this.forceTip.hidden = true;
     if (props.clipZ !== prev?.clipZ || props.mode !== prev?.mode) this.snapTag.hidden = this.rubberBand.hidden = true;
     if (props.labelDensity !== prev?.labelDensity || props.opts?.axes !== prev?.opts?.axes) this.labelsDirty = true;
@@ -556,8 +577,9 @@ class Ctl {
       this.computeBounds(model);
       if (first || props.hero) this.setView(props.view ?? '3d');
     }
-    if (prev?.modalShape !== props.modalShape || (props.modalShape && (prev.model !== model || theme !== (prev.theme ?? 'light')))) {
-      this.setMode(model, props.modalShape);
+    if (prev?.modalShape !== props.modalShape || prev?.animatedResult !== props.animatedResult
+      || ((props.modalShape || props.animatedResult) && (prev?.model !== model || theme !== (prev.theme ?? 'light') || prev.scale !== props.scale))) {
+      this.setMode(model, props.modalShape ?? props.animatedResult?.disp, props.animatedResult);
     } else if (prev?.modalPlaying && !props.modalPlaying) this.drawMode(1);
     const ssig = [model, opts.grid, opts.stories, opts.supports, props.isolate, (props.isolate ? props.selected ?? [] : []).join('|'), props.focusZ, theme, props.clipZ];
     if (!this.staticSig || ssig.some((v, i) => v !== this.staticSig![i])) {
@@ -594,41 +616,49 @@ class Ctl {
         }
       }
     }
-    const sig = [model, result, props.display, props.scale, (props.selected ?? []).join('|'), props.focusZ, opts.extrude, opts.shrink, opts.slabs, opts.sections, opts.diaphragms, props.isolate, opts.memberLabels, opts.slabLoadPaths, opts.forceValues, props.units, props.reactionView, props.lateralCase, props.displacement, props.resultModel, props.slabGrid, props.appliedCase, props.appliedMode, theme, props.ratios, props.designStatuses, props.colors, props.clipZ, (props.drawStart ?? []).join(','), (props.selectedNodes ?? []).join('|'), props.shellComponent, props.shellResult];
+    const sig = [model, result, props.display, props.scale, (props.selected ?? []).join('|'), props.focusZ, opts.extrude, opts.shrink, opts.slabs, opts.sections, opts.diaphragms, props.isolate, opts.memberLabels, opts.slabLoadPaths, opts.forceValues, props.units, props.reactionView, props.lateralCase, props.displacement, props.resultModel, props.slabGrid, props.appliedCase, props.appliedMode, theme, props.ratios, props.designStatuses, props.colors, props.clipZ, (props.drawStart ?? []).join(','), (props.selectedNodes ?? []).join('|'), props.shellComponent, props.shellResult, props.shellCut];
     if (this.lastSig && sig.every((v, i) => v === this.lastSig![i])) return;
     this.lastSig = sig;
     this.buildDynamic(opts);
   }
 
-  private setMode(model: Model, shape?: Float64Array) {
+  private setMode(model: Model, shape?: Float64Array, result?: LoadResult) {
     this.clear(this.modalLayer);
     this.modeGeometry = undefined;
     if (!shape || shape.length !== model.nodes.length * 6) return;
     const nodeIndex = new Map(model.nodes.map((node, i) => [node.id, i * 6]));
-    let largest = 0;
-    for (const offset of nodeIndex.values()) largest = Math.max(largest, Math.hypot(shape[offset], shape[offset + 1], shape[offset + 2]));
-    if (largest <= 0) return;
-    const scale = (this.size * 0.09) / largest;
     const base: number[] = [], offset: number[] = [];
     const add = (a: string, b: string, ends?: [Point, Point]) => {
       for (const [k, id] of [a, b].entries()) {
         const node = this.nodesById.get(id)!, d = nodeIndex.get(id)!;
         base.push(...(ends?.[k] ?? [node.x, node.y, node.z]));
-        offset.push(shape[d] * scale, shape[d + 1] * scale, shape[d + 2] * scale);
+        offset.push(shape[d], shape[d + 1], shape[d + 2]);
       }
     };
     for (const member of model.members) {
       const a = this.nodesById.get(member.i), b = this.nodesById.get(member.j);
-      if (a && b) add(member.i, member.j, memberEnds(a, b, member.offset));
+      if (!a || !b) continue;
+      const ends = memberEnds(a, b, member.offset);
+      if (!result?.end[member.id] || !result.local[member.id]) { add(member.i, member.j, ends); continue; }
+      const stations = memberStations(model, result, member.id, model.members.length > 4000 ? 4 : 12, true);
+      for (let i = 1; i < stations.s.length; i++) for (const j of [i - 1, i]) {
+        const t = stations.s[j] / stations.L;
+        for (let k = 0; k < 3; k++) base.push(ends[0][k] + t * (ends[1][k] - ends[0][k]));
+        offset.push(...stations.defl[j]);
+      }
     }
     for (const shell of model.shells ?? []) for (let i = 0; i < 4; i++) add(shell.nodes[i], shell.nodes[(i + 1) % 4]);
+    let largest = 0;
+    for (let i = 0; i < offset.length; i += 3) largest = Math.max(largest, Math.hypot(offset[i], offset[i + 1], offset[i + 2]));
+    if (largest <= 0) return;
+    const scale = (this.size * 0.09 * (result ? this.props.scale ?? 1 : 1)) / largest;
     const geometry = new THREE.BufferGeometry();
     const position = new THREE.BufferAttribute(Float32Array.from(base), 3).setUsage(THREE.DynamicDrawUsage);
     geometry.setAttribute('position', position);
     const lines = new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({ color: this.theme === 'light' ? 0xc0364c : 0xff8a94, depthTest: false }));
     lines.frustumCulled = false;
     lines.renderOrder = 10;
-    this.modeGeometry = { position, base: Float32Array.from(base), offset: Float32Array.from(offset) };
+    this.modeGeometry = { position, base: Float32Array.from(base), offset: Float32Array.from(offset, (value) => value * scale) };
     this.modalLayer.add(lines);
     this.drawMode(1);
   }
@@ -856,10 +886,21 @@ class Ctl {
 
   buildDynamic(opts: ViewOpts) {
     this.clear(this.dyn);
+    this.largeExtrusion = undefined;
     this.buildShellOverlay(opts);
     this.mats = this.mats.filter((m) => this.stat.children.some((c) => (c as LineSegments2).material === m));
     const P = PAL[this.theme];
     const { model, result, display, focusZ } = this.props;
+    const cut = this.props.shellCut;
+    if (cut && (this.props.clipZ == null || Math.abs(this.props.clipZ - cut.level) < 1e-6)) {
+      const z = cut.level + 0.02;
+      const ends = cut.axis === 'X' ? [cut.at, cut.from, z, cut.at, cut.to, z] : [cut.from, cut.at, z, cut.to, cut.at, z];
+      const color = hex(this.theme === 'light' ? '#7929a7' : '#dca2fb');
+      const line = this.lines(ends, [...color, ...color], 3.5, 1, true);
+      line.material.depthTest = false;
+      line.renderOrder = 9;
+      this.dyn.add(line);
+    }
     const selected = new Set(this.props.selected ?? []);
     const scale = this.props.scale ?? 1;
     const nodes = new Map(model.nodes.map((n) => [n.id, n]));
@@ -906,42 +947,91 @@ class Ctl {
     const shrink = opts.shrink ? 0.12 : 0;
 
     if (opts.extrude) {
-      const tmpM = new THREE.Matrix4();
+      const batches = new Map<number, { matrix: THREE.Matrix4; color: THREE.Color }[]>();
+      const instances = new THREE.BoxGeometry(1, 1, 1);
+      const edgeGeometry = new THREE.EdgesGeometry(instances);
+      const corners = edgeGeometry.getAttribute('position');
+      const edgePoints = { normal: [] as number[], selected: [] as number[] };
+      const wirePoints: number[] = [], wireColors: number[] = [];
+      const point = new THREE.Vector3();
+      const widths = new THREE.Vector3();
+      const showAllEdges = model.members.length <= 4000;
+      const ghost = display === 'deformed' && !!result;
       for (const m of model.members) {
         if (!this.visible(m)) continue;
         const [pa, pb] = memberEnds(nodes.get(m.i)!, nodes.get(m.j)!, m.offset);
-        const a = { x: pa[0], y: pa[1], z: pa[2] }, b = { x: pb[0], y: pb[1], z: pb[2] };
-        const st = this.stations.get(m.id);
-        const sec = secs.get(m.section)!;
+        const sec = secs.get(m.section);
+        if (!sec || Math.hypot(pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]) <= 1e-9) continue;
         const bw = sec.shape?.b ?? Math.sqrt(sec.A), hd = sec.shape?.h ?? Math.sqrt(sec.A);
-        const d = new THREE.Vector3(b.x - a.x, b.y - a.y, b.z - a.z);
-        const L = d.length();
-        const e1 = d.clone().normalize();
-        const vertical = Math.abs(e1.z) > 0.999;
-        const ref = vertical ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 0, 1);
-        const e2 = ref.clone().sub(e1.clone().multiplyScalar(ref.dot(e1))).normalize();
-        const e3 = e1.clone().cross(e2);
-        const len = L * (1 - shrink) - (m.kind === 'column' ? 0 : 0);
-        const geo = new THREE.BoxGeometry(len, hd, bw);
+        const { L, R } = memberAxes(pa, pb, m.angle);
+        const e1 = new THREE.Vector3(R[0], R[1], R[2]);
+        const e2 = new THREE.Vector3(R[3], R[4], R[5]);
+        const e3 = new THREE.Vector3(R[6], R[7], R[8]);
+        const focused = inFocus(pa[2], pb[2]);
         let c = colorOf(m.id, m.kind);
-        if (!key && display !== 'stress' && display !== 'design' && !(display === 'deformed' && result)) c = this.props.colors?.get(m.id) ? hex(this.props.colors.get(m.id)!) : hex(m.kind === 'column' ? '#' + P.solidCol.toString(16) : '#' + P.solidBeam.toString(16));
-        if (!inFocus(a.z, b.z)) c = c.map((v) => v * 0.35 + 0.6 * (this.theme === 'light' ? 1 : 0)) as [number, number, number];
-        const ghost = display === 'deformed' && !!result;
-        const mat = new THREE.MeshLambertMaterial({ color: new THREE.Color(...c), transparent: ghost || !inFocus(a.z, b.z), opacity: ghost ? 0.14 : inFocus(a.z, b.z) ? 1 : 0.35, depthWrite: !ghost });
-        const mesh = new THREE.Mesh(geo, mat);
-        const mid = new THREE.Vector3((a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2);
-        if (m.kind !== 'column' && !vertical) mid.add(e2.clone().multiplyScalar(m.upturn ? hd / 2 - 0.12 : -hd / 2));
-        tmpM.makeBasis(e1, e2, e3).setPosition(mid);
-        mesh.applyMatrix4(tmpM);
-        this.dyn.add(mesh);
-        const edges = new THREE.LineSegments(new THREE.EdgesGeometry(geo), new THREE.LineBasicMaterial({ color: selected.has(m.id) ? new THREE.Color(P.sel) : P.edge, transparent: true, opacity: selected.has(m.id) ? 1 : ghost ? 0.15 : 0.45 }));
-        edges.applyMatrix4(tmpM);
-        this.dyn.add(edges);
-        void st;
+        if (!key && display !== 'stress' && display !== 'design' && !ghost) {
+          const custom = this.props.colors?.get(m.id);
+          c = custom ? hex(custom) : hex('#' + (m.kind === 'column' ? P.solidCol : P.solidBeam).toString(16));
+        }
+        if (!focused) c = c.map((v) => v * 0.35 + 0.6 * (this.theme === 'light' ? 1 : 0)) as [number, number, number];
+        const mid = new THREE.Vector3((pa[0] + pb[0]) / 2, (pa[1] + pb[1]) / 2, (pa[2] + pb[2]) / 2);
+        if (m.kind !== 'column' && Math.abs(e1.z) <= 0.999) mid.addScaledVector(e2, m.upturn ? hd / 2 - 0.12 : -hd / 2);
+        const opacity = ghost ? 0.14 : focused ? 1 : 0.35;
+        const batch = batches.get(opacity) ?? [];
+        batches.set(opacity, batch);
+        const active = selected.has(m.id);
+        if (!showAllEdges) { wirePoints.push(...pa, ...pb); wireColors.push(...c, ...c); }
+        const addPart = (height: number, width: number, offset: number) => {
+          const matrix = new THREE.Matrix4().makeBasis(e1, e2, e3).scale(widths.set(L * (1 - shrink), height, width))
+            .setPosition(mid.clone().addScaledVector(e2, offset));
+          batch.push({ matrix, color: new THREE.Color(...c) });
+          if (active || showAllEdges) {
+            const positions = active ? edgePoints.selected : edgePoints.normal;
+            for (let i = 0; i < corners.count; i++) {
+              point.fromBufferAttribute(corners, i).applyMatrix4(matrix);
+              positions.push(point.x, point.y, point.z);
+            }
+          }
+        };
+        if (sec.shape?.kind === 'tee') {
+          addPart(hd - sec.shape.tf, bw, -sec.shape.tf / 2);
+          addPart(sec.shape.tf, sec.shape.bf, (hd - sec.shape.tf) / 2);
+        } else {
+          addPart(hd, bw, 0);
+        }
+      }
+      const solids = new THREE.Group();
+      for (const [opacity, batch] of batches) {
+        const material = new THREE.MeshLambertMaterial({ opacity, transparent: opacity < 1, depthWrite: !ghost });
+        const mesh = new THREE.InstancedMesh(instances, material, batch.length);
+        batch.forEach(({ matrix, color }, i) => { mesh.setMatrixAt(i, matrix); mesh.setColorAt(i, color); });
+        solids.add(mesh);
+      }
+      this.dyn.add(solids);
+      if (wirePoints.length) {
+        const geometry = new THREE.BufferGeometry();
+        geometry.setAttribute('position', new THREE.Float32BufferAttribute(wirePoints, 3));
+        geometry.setAttribute('color', new THREE.Float32BufferAttribute(wireColors, 3));
+        const wire = new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({ vertexColors: true }));
+        wire.visible = false;
+        this.dyn.add(wire);
+        this.largeExtrusion = { solids, wire };
+      }
+      edgeGeometry.dispose();
+      if (!batches.size) instances.dispose();
+      for (const mode of ['normal', 'selected'] as const) {
+        if (!edgePoints[mode].length) continue;
+        const geometry = new THREE.BufferGeometry();
+        geometry.setAttribute('position', new THREE.Float32BufferAttribute(edgePoints[mode], 3));
+        const active = mode === 'selected';
+        this.dyn.add(new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({
+          color: active ? P.sel : P.edge, transparent: !active, opacity: active ? 1 : ghost ? 0.15 : 0.45,
+        })));
       }
       if (opts.slabs && !this.selectionIds && this.props.clipZ == null) {
         const smat = new THREE.MeshLambertMaterial({ color: P.slab, transparent: true, opacity: 0.55, depthWrite: false });
         for (const p of model.meta?.slabs ?? []) {
+          if (p.mesh) continue;
           if (focusZ != null && Math.abs(p.z - focusZ) > 1e-6) continue;
           if (this.props.clipZ != null && Math.abs(p.z - this.props.clipZ) > 1e-6) continue;
           const g = new THREE.BoxGeometry(p.x1 - p.x0, p.y1 - p.y0, p.thickness);
@@ -1020,10 +1110,12 @@ class Ctl {
         const twoWay = p.type === 'two-way' || p.type === 'post-tensioned';
         const cantilever = p.type === 'cantilever';
         const alongX = p.type === 'one-way-x' || (p.type === 'plank' && lx <= ly);
-        const g = new THREE.PlaneGeometry(lx, ly);
-        const mesh = new THREE.Mesh(g, !plan || cantilever ? fillMat : twoWay ? twoWayMat : oneWayMat);
-        mesh.position.set((p.x0 + p.x1) / 2, (p.y0 + p.y1) / 2, p.z - 0.01);
-        this.dyn.add(mesh);
+        if (!p.mesh) {
+          const g = new THREE.PlaneGeometry(lx, ly);
+          const mesh = new THREE.Mesh(g, !plan || cantilever ? fillMat : twoWay ? twoWayMat : oneWayMat);
+          mesh.position.set(cx, cy, p.z - 0.01);
+          this.dyn.add(mesh);
+        }
         const ins = Math.min(p.x1 - p.x0, p.y1 - p.y0) * 0.06;
         const x0 = p.x0 + ins, x1 = p.x1 - ins, y0 = p.y0 + ins, y1 = p.y1 - ins, z = p.z - 0.01;
         op.push(x0, y0, z, x1, y0, z, x1, y0, z, x1, y1, z, x1, y1, z, x0, y1, z, x0, y1, z, x0, y0, z);

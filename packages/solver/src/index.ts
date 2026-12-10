@@ -4,7 +4,7 @@ export { validPtProfile } from './ptProfile';
 export * from './types';
 export { analyze, combine, ModelError } from './analyze';
 export { memberStations, memberSectionForces, memberExtreme, memberStress, type Stations, type ForceKey } from './diagram';
-export { generateBuilding, defaultBuilding, emptyBuilding, normalizeParams, rectSection, sectionName, type BuildingParams, type SlabType } from './generate';
+export { generateBuilding, defaultBuilding, emptyBuilding, normalizeParams, rectSection, teeSection, sectionName, type BuildingParams, type SlabType } from './generate';
 export { applyOps, autoGroups, floorModel, splitMember, memberLength, stairLoads, type Op, type ReleaseDof } from './ops';
 export {
   designAll, designBeam, designColumn, designSlab, designFooting, flexureAs, phiMn, interaction, mCapacity, chooseBars, beta1, CONCRETE_DESIGN_CODES,

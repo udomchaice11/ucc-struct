@@ -29,7 +29,7 @@ export function opText(o: Op): string {
     case 'merge': return `รวม ${o.a} + ${o.b}`;
     case 'release': return `${o.on ? 'ปลด' : 'ยกเลิกปลด'} ${o.dofs.join('/')} ปลาย ${o.end === 'both' ? 'i และ j' : o.end} · ${o.members.length} ชิ้น`;
     case 'sectionRef': return `กำหนดหน้าตัด ${o.section} · ${o.members.length} ชิ้น`;
-    case 'section': return `เปลี่ยนหน้าตัดเป็น ${Math.round(o.b * 100)}×${Math.round(o.h * 100)} cm · ${o.members.length} ชิ้น`;
+    case 'section': return `เปลี่ยนหน้าตัด${o.flange ? 'ตัว T' : 'สี่เหลี่ยม'} ${Math.round(o.b * 100)}×${Math.round(o.h * 100)} cm · ${o.members.length} ชิ้น`;
     case 'columnOnBeam': return `เสาตั้งบนคาน ${o.member} ที่ ${fmt(o.at * 100, 0)}% ขนาด ${Math.round(o.b * 100)}×${Math.round(o.h * 100)} cm`;
     case 'upturn': return `${o.on ? 'ตั้งเป็น' : 'ยกเลิก'}คานหงาย · ${o.members.length} ชิ้น`;
     case 'group': return `กลุ่ม "${o.name}" · ${o.members.length} ชิ้น`;

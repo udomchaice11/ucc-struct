@@ -5,7 +5,7 @@ import { createLinearSystem, type LinearSystem, type LinearSolver, type SparseKe
 import { prepareShell } from './shell';
 import { frameWithGeometricStiffness } from './geometric';
 import { ModalConvergenceError, solveModes } from './modal';
-import type { AnalysisResult, LoadResult, MemberDef, Model, NodeDef, Seg, ShellForces } from './types';
+import type { AnalysisResult, LoadResult, Material, MemberDef, Model, NodeDef, Section, Seg, ShellForces } from './types';
 
 const DOF_NAMES = ['UX', 'UY', 'UZ', 'RX', 'RY', 'RZ'];
 
@@ -99,6 +99,39 @@ function condense(k: Float64Array, rel: number[], id: string): { k: Float64Array
   }
   for (const c of rel) for (let b = 0; b < 12; b++) { out[c * 12 + b] = 0; out[b * 12 + c] = 0; }
   return { k: out, inv };
+}
+
+function prepareFrame(m: MemberDef, a: NodeDef, b: NodeDef, mat: Material, sec: Section) {
+  const [pi, pj] = memberEnds(a, b, m.offset);
+  let L: number, R: Float64Array;
+  try { ({ L, R } = memberAxes(pi, pj, m.angle ?? 0)); }
+  catch { throw new ModelError(`ชิ้นส่วน ${m.id}: ความยาวเป็นศูนย์`, { member: m.id }); }
+  const kFull = localStiffness(mat.E, mat.G, sec.A, sec.I33, sec.I22, sec.J, L);
+  const rel = releasedDofs(m);
+  const { k, inv } = condense(kFull, rel, m.id);
+  const oi = m.offset?.i && m.offset.i.some((v) => v !== 0) ? m.offset.i : null;
+  const oj = m.offset?.j && m.offset.j.some((v) => v !== 0) ? m.offset.j : null;
+  return { L, R, kFull, rel, k, kccInv: inv, T: oi || oj ? offsetT(oi, oj) : null };
+}
+
+/** Recover local frame end forces from an imposed global displacement field and zero member loads. */
+export function elasticFrameEndRecovery(model: Model, memberId: string) {
+  const member = model.members.find((m) => m.id === memberId);
+  if (!member) throw new ModelError(`ไม่พบชิ้นส่วน ${memberId}`, { member: memberId });
+  const ni = model.nodes.findIndex((node) => node.id === member.i);
+  const nj = model.nodes.findIndex((node) => node.id === member.j);
+  const mat = model.materials.find((material) => material.id === member.material);
+  const sec = model.sections.find((section) => section.id === member.section);
+  if (ni < 0 || nj < 0 || !mat || !sec) throw new ModelError(`ตรวจชิ้นส่วน ${memberId}`, { member: memberId });
+  const { R, T, k } = prepareFrame(member, model.nodes[ni], model.nodes[nj], mat, sec);
+  return (displacement: Float64Array) => {
+    if (displacement.length !== model.nodes.length * 6) throw new ModelError('ขนาดผลการเคลื่อนตัวไม่ตรงกับโมเดล');
+    const ug = new Float64Array(12);
+    ug.set(displacement.subarray(6 * ni, 6 * ni + 6), 0);
+    ug.set(displacement.subarray(6 * nj, 6 * nj + 6), 6);
+    const ul = toLocal(R, T ? mulT(T, ug, false) : ug);
+    return Float64Array.from({ length: 12 }, (_, row) => ul.reduce((sum, u, i) => sum + k[row * 12 + i] * u, 0));
+  };
 }
 
 function condenseLoad(e: Elem, f: Float64Array): Float64Array {
@@ -261,21 +294,9 @@ export function analyze(model: Model, progress?: (message: string) => void, { so
     const sec = secs.get(m.section);
     if (!mat) throw new ModelError(`ชิ้นส่วน ${m.id}: ไม่พบวัสดุ ${m.material}`, { member: m.id });
     if (!sec) throw new ModelError(`ชิ้นส่วน ${m.id}: ไม่พบหน้าตัด ${m.section}`, { member: m.id });
-    const a = model.nodes[ni], b = model.nodes[nj];
-    const [pi, pj] = memberEnds(a, b, m.offset);
-    let L: number, R: Float64Array;
-    try {
-      ({ L, R } = memberAxes(pi, pj, m.angle ?? 0));
-    } catch {
-      throw new ModelError(`ชิ้นส่วน ${m.id}: ความยาวเป็นศูนย์`, { member: m.id });
-    }
+    const frame = prepareFrame(m, model.nodes[ni], model.nodes[nj], mat, sec);
+    const { L, R, T, k } = frame;
     axes.set(m.id, { L, R });
-    const kFull = localStiffness(mat.E, mat.G, sec.A, sec.I33, sec.I22, sec.J, L);
-    const rel = releasedDofs(m);
-    const { k, inv } = condense(kFull, rel, m.id);
-    const oi = m.offset?.i && m.offset.i.some((v) => v !== 0) ? (m.offset.i as Vec3) : null;
-    const oj = m.offset?.j && m.offset.j.some((v) => v !== 0) ? (m.offset.j as Vec3) : null;
-    const T = oi || oj ? offsetT(oi, oj) : null;
     const kg = T ? transformK(globalStiffness(k, R), T) : globalStiffness(k, R);
     const dofs = new Int32Array(12);
     for (let q = 0; q < 6; q++) {
@@ -284,7 +305,7 @@ export function analyze(model: Model, progress?: (message: string) => void, { so
     }
     connected[ni] = 1;
     connected[nj] = 1;
-    return { id: m.id, ni, nj, L, R, k, kFull, kg, dofs, rel, kccInv: inv, T };
+    return { id: m.id, ni, nj, ...frame, kg, dofs };
   });
 
   const shellIds = new Set<string>();

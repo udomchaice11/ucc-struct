@@ -42,7 +42,8 @@ export interface Section {
   I22: number;
   /** Torsion constant, m⁴ */
   J: number;
-  shape?: { kind: 'rect'; b: number; h: number };
+  shape?: { kind: 'rect'; b: number; h: number }
+    | { kind: 'tee'; b: number; h: number; bf: number; tf: number; centroid: number };
 }
 
 export type MemberKind = 'beam' | 'column' | 'brace';

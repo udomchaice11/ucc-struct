@@ -57,6 +57,8 @@ export default function OpDialog({ kind, selected, defaults, cases = [], section
   const [color, setColor] = useState(SWATCHES[0]);
   const [lc, setLc] = useState(cases.find((c) => c.id === 'SDL')?.id ?? cases[0]?.id ?? 'DL');
   const [sectionId, setSectionId] = useState('');
+  const [flangeWidth, setFlangeWidth] = useState(0.9);
+  const [flangeThickness, setFlangeThickness] = useState(0.15);
   const [w, setW] = useState(5);
   const nextMark = (p: string) => { let k = 1; while (designNames.includes(`${p}${k}`)) k++; return `${p}${k}`; };
   const [mark, setMark] = useState(nextMark(markPrefix));
@@ -82,18 +84,30 @@ export default function OpDialog({ kind, selected, defaults, cases = [], section
           <p className="dim" style={{ margin: 0, fontSize: 12.5 }}>ปลด T ที่คานขอบเพื่อตัดแรงบิดจากพื้นยื่น (torsion release) ได้ ถ้าปลดจนเป็นกลไก โปรแกรมจะล็อก DOF ที่ไม่มีสติฟเนสและแจ้งเตือน</p>
         </Shell>
       );
-    case 'section':
+    case 'section': {
+      const tee = sectionId === '__tee';
+      const custom = !sectionId || tee;
       return (
-        <Shell title="เปลี่ยนหน้าตัด" sub={count} onClose={onClose} onOk={() => onApply(sectionId ? { op: 'sectionRef', members: selected, section: sectionId } : { op: 'section', members: selected, b, h })}>
+        <Shell title="เปลี่ยนหน้าตัด" sub={count} onClose={onClose} okDisabled={tee && (flangeWidth <= b || flangeThickness >= h)}
+          onOk={() => onApply(custom
+            ? { op: 'section', members: selected, b, h, flange: tee ? { width: flangeWidth, thickness: flangeThickness } : undefined }
+            : { op: 'sectionRef', members: selected, section: sectionId })}>
           <label className="field">หน้าตัดที่กำหนดไว้<select className="input" value={sectionId} onChange={(e) => setSectionId(e.target.value)}>
-            <option value="">กำหนดขนาดสี่เหลี่ยมเอง</option>{sections.map((section) => <option key={section.id} value={section.id}>{section.name}</option>)}
+            <option value="">กำหนดขนาดสี่เหลี่ยมเอง</option>
+            <option value="__tee">กำหนดหน้าตัดตัว T</option>{sections.map((section) => <option key={section.id} value={section.id}>{section.name}</option>)}
           </select></label>
-          <div hidden={!!sectionId} style={{ display: sectionId ? 'none' : 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-            <NumField label="b" unit="m" value={b} min={0.1} max={3} onChange={setB} />
-            <NumField label="h" unit="m" value={h} min={0.1} max={3} onChange={setH} />
-          </div>
+          {custom && <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+            <NumField label={tee ? 'ความกว้างเอว' : 'b'} unit="m" value={b} min={0.1} max={3} onChange={setB} />
+            <NumField label={tee ? 'ความลึกรวม' : 'h'} unit="m" value={h} min={0.1} max={3} onChange={setH} />
+            {tee && <>
+              <NumField label="ความกว้างปีก" unit="m" value={flangeWidth} min={0.1} max={10} onChange={setFlangeWidth} />
+              <NumField label="ความหนาปีก" unit="m" value={flangeThickness} min={0.02} max={3} onChange={setFlangeThickness} />
+            </>}
+          </div>}
+          {tee && <p className="dim">ใช้หน้าตัดเต็มและความแข็งบิดโดยประมาณสำหรับการวิเคราะห์ · การตรวจเหล็กเสริมตัว T อยู่ในเฟสออกแบบ</p>}
         </Shell>
       );
+    }
     case 'columnOnBeam':
       return (
         <Shell title="เสาตั้งบนคาน" sub={`คาน ${selected[0]} · เสาขึ้นไปทุกชั้นด้านบน แล้วเชื่อมกับคานชั้นบนที่ตำแหน่งเดียวกัน`} onClose={onClose} onOk={() => onApply({ op: 'columnOnBeam', member: selected[0], at, b, h })}>

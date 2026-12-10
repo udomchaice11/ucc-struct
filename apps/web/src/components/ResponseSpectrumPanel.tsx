@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { thaiResponseSpectrum, type BuildingParams, type ModalResult, type Model, type SpectrumCombination } from '@udomstr/solver';
+import { responseSpectrumFramePeaks, thaiResponseSpectrum, type BuildingParams, type ModalResult, type Model, type SpectrumCombination, type SpectrumResult } from '@udomstr/solver';
 import { fmt } from '../lib/format';
 import { UNIT_SYS, type UnitSys } from '../lib/units';
 import { Seg, SelectField } from './Fields';
@@ -51,7 +51,7 @@ export default function ResponseSpectrumPanel({ model, modal, seismic, units }: 
       <p className="num">W จาก Mass Source {force(direction.effectiveWeight)} {U.F} · T โหมด {fmt(direction.modalPeriod, 3)} s · T ใช้คำนวณ V {fmt(direction.staticPeriod, 3)} s</p>
       <p className="dim">จำกัด T ที่ 1.5 เท่าของ {fmt(v.approximatePeriod, 3)} s · แรงฐานขั้นต่ำ 0.85V = {force(direction.minimumBaseShear)} {U.F} ตามข้อ 4.2.4</p>
       <table className="table" aria-label="การเคลื่อนตัวและ drift">
-        <thead><tr><th>ชั้น</th><th>เคลื่อนตัวสูงสุด (mm)</th><th>Drift สูงสุดที่แนวเสา (mm)</th><th>Drift (%)</th></tr></thead>
+        <thead><tr><th>ชั้น</th><th>เคลื่อนตัวสูงสุด (mm)</th><th>Drift สูงสุดที่แนวเสา/ผนัง (mm)</th><th>Drift (%)</th></tr></thead>
         <tbody>{direction.storeys.map((level) => <tr key={level.z}><th scope="row">{level.name}</th>
           <td className="num">{fmt(level.displacement * 1000, 2)}</td>
           <td className="num">{level.drift === undefined ? '–' : fmt(level.drift * 1000, 2)}</td>
@@ -68,8 +68,45 @@ export default function ResponseSpectrumPanel({ model, modal, seismic, units }: 
           </tr>)}</tbody>
         </table>
       </details>
-      <p className="dim">ใช้ Cd/R กับการเคลื่อนตัวและ drift ตามข้อ 4.2.2 ชุดโหลดออกแบบใช้ผลสถิต งานถัดไปครอบคลุมแรงภายใน การบิดโดยบังเอิญ และการตรวจเกณฑ์ drift</p>
+      {!!model.members.length && <MemberSpectrum model={model} modal={modal} spectrum={v} axis={direction.axis} units={units} />}
+      <p className="dim">ใช้ Cd/R กับการเคลื่อนตัวและ drift ตามข้อ 4.2.2 ชุดโหลดออกแบบในรุ่นนี้ใช้ผลสถิต</p>
     </>}
     <a href={dptSeismicStandard} target="_blank" rel="noreferrer">มยผ. 1301/1302-61 ฉบับปรับปรุงครั้งที่ 1</a>
   </>;
+}
+
+function MemberSpectrum({ model, modal, spectrum, axis, units }: {
+  model: Model; modal: ModalResult; spectrum: SpectrumResult; axis: 'X' | 'Y'; units: UnitSys;
+}) {
+  const [open, setOpen] = useState(false);
+  const [memberId, setMemberId] = useState('');
+  const [search, setSearch] = useState('');
+  const U = UNIT_SYS[units];
+  const member = memberId ? model.members.find((item) => item.id === memberId) : model.members[0];
+  const matches = useMemo(() => {
+    if (!open) return [];
+    const text = search.trim().toLowerCase();
+    return model.members.filter((item) => !text || item.id.toLowerCase().includes(text) || item.name?.toLowerCase().includes(text)).slice(0, 100);
+  }, [model, open, search]);
+  const options = member && !matches.includes(member) ? [member, ...matches] : matches;
+  const peaks = useMemo(() => open && member ? responseSpectrumFramePeaks(model, modal, spectrum, axis, member.id) : null,
+    [open, model, modal, spectrum, axis, member]);
+  const fmtPeak = (value: number | undefined) => value === undefined ? '–' : fmt(value * U.f, U.d);
+  return <details onToggle={(event) => setOpen(event.currentTarget.open)}>
+    <summary>แรงภายในปลายสมาชิก · ทิศ {axis}</summary>
+    {open && <>
+      <label className="field">ค้นหาด้วยรหัสหรือชื่อ<input className="input" value={search} onChange={(event) => setSearch(event.target.value)} /></label>
+      <SelectField label="สมาชิกสำหรับดูผลสเปกตรัม" value={member?.id ?? ''} onChange={setMemberId}
+        options={options.map((item) => ({ v: item.id, l: item.name ? `${item.name} · ${item.id}` : item.id }))} />
+      {peaks && <table className="table" aria-label="แรงภายในปลายสมาชิก Response Spectrum">
+        <thead><tr><th>แรงแกน Local</th><th>ยืดหยุ่น i</th><th>ยืดหยุ่น j</th><th>ปรับแล้ว i</th><th>ปรับแล้ว j</th></tr></thead>
+        <tbody>{['N', 'V2', 'V3', 'T', 'M2', 'M3'].map((component, i) => <tr key={component}>
+          <th scope="row">{component} ({i < 3 ? U.F : U.M})</th>
+          <td className="num">{fmtPeak(peaks.elastic[i])}</td><td className="num">{fmtPeak(peaks.elastic[i + 6])}</td>
+          <td className="num">{fmtPeak(peaks.scaled[i])}</td><td className="num">{fmtPeak(peaks.scaled[i + 6])}</td>
+        </tr>)}</tbody>
+      </table>}
+      <p className="dim">ค่าพีคแยกตามองค์ประกอบ · คอลัมน์ปรับแล้วใช้ SF × I/R ตามข้อ 4.2.2–4.2.4 · ผลชุดนี้ยังรอการรวมแรงบิดโดยบังเอิญ{peaks?.vertical ? ' และการปรับแรงเฉือนของสมาชิกแนวดิ่ง' : ''}</p>
+    </>}
+  </details>;
 }

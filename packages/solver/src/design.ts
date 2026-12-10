@@ -506,13 +506,17 @@ export interface DesignSummary {
 /** One layout for every member of a design group: envelope of the members' demands. */
 function designGroups(model: Model, a: AnalysisResult, beams: Map<string, BeamDesign>, columns: Map<string, ColumnDesign>): DesignGroupResult[] {
   const out: DesignGroupResult[] = [];
-  const kindOf = new Map(model.members.map((m) => [m.id, m.kind === 'column' ? 'column' : 'beam'] as const));
+  const tees = new Set(model.sections.filter((section) => section.shape?.kind === 'tee').map((section) => section.id));
+  const kindOf = new Map(model.members.filter((m) => !tees.has(m.section)).map((m) => [m.id, m.kind === 'column' ? 'column' : 'beam'] as const));
   for (const g of model.designGroups ?? []) {
     const ids = g.members.filter((id) => kindOf.has(id));
     if (!ids.length) continue;
     const kind = kindOf.get(ids[0])!;
     const same = ids.filter((id) => kindOf.get(id) === kind);
     const notes: string[] = [];
+    if (g.members.some((id) => !kindOf.has(id) && model.members.some((member) => member.id === id && tees.has(member.section)))) {
+      notes.push('กลุ่มมีหน้าตัดตัว T กำลังประเมินเฉพาะสมาชิกที่ใช้หน้าตัดรองรับการออกแบบ');
+    }
     if (same.length < ids.length) notes.push('กลุ่มมีทั้งคานและเสา ออกแบบเฉพาะชนิดแรก');
     if (kind === 'beam') {
       const ins = same.map((id) => beamDemands(model, a, id));

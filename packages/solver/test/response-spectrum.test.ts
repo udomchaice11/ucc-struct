@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { analyze, cqcCorrelation, defaultBuilding, dptSpectrumSa, generateBuilding, thaiResponseSpectrum, type ModalResult, type Model, type ThaiSeismicInput } from '../src';
+import { analyze, cqcCorrelation, defaultBuilding, dptSpectrumSa, generateBuilding, responseSpectrumFramePeaks, thaiResponseSpectrum, type ModalResult, type Model, type ThaiSeismicInput } from '../src';
 
 const g = 9.80665;
 const thai: ThaiSeismicInput = { Ss: 0.4, S1: 0.2, sds: 0.6, sd1: 0.3, site: 'D', Ie: 1, system: 'rc-imf' };
@@ -80,6 +80,40 @@ describe('Thai modal response spectrum summary', () => {
     expect(result.method).toBe('CQC');
     expect(result.directions[0].modalBaseShear).toBeCloseTo(mass * g * 0.6 / 5, 11);
     expect(result.directions[0].storeys[1].drift).toBeCloseTo(0, 11);
+  });
+
+  it('recovers member end forces from the modal displacement of a fixed-guided column', () => {
+    const T = 0.7, L = 3, E = 30e6;
+    const I = mass * (2 * Math.PI / T) ** 2 * L ** 3 / (12 * E);
+    const frame = { ...model, materials: [{ id: 'C', name: 'Concrete', E, G: E / 2.4, gamma: 24 }],
+      sections: [{ id: 'C', name: 'Column', A: 1, I22: I, I33: I, J: I }] };
+    const modal = oscillator(T);
+    const spectrum = thaiResponseSpectrum(frame, modal, thai);
+    const peaks = responseSpectrumFramePeaks(frame, modal, spectrum, 'X', 'C')!;
+    const elasticV = mass * g * (0.3 / T);
+    expect(peaks.elastic[1]).toBeCloseTo(elasticV, 8);
+    expect(peaks.elastic[7]).toBeCloseTo(elasticV, 8);
+    expect(peaks.elastic[5]).toBeCloseTo(elasticV * L / 2, 8);
+    expect(peaks.elastic[11]).toBeCloseTo(elasticV * L / 2, 8);
+    expect(peaks.scaled[1]).toBeUndefined();
+    expect(peaks.scaled[5]).toBeCloseTo(spectrum.directions[0].scaledBaseShear * L / 2, 8);
+  });
+
+  it('follows intermediate wall mesh nodes when calculating drift at story elevations', () => {
+    const frame = { ...model, members: [], nodes: [0, 1.5, 3].flatMap((z, i) => [
+      { id: `L${i}`, x: 0, y: 0, z }, { id: `R${i}`, x: 2, y: 0, z },
+    ]), shells: [0, 1].map((i) => ({
+      id: `W${i}`, material: 'C', thickness: 0.2,
+      nodes: [`L${i}`, `R${i}`, `R${i + 1}`, `L${i + 1}`] as [string, string, string, string],
+    })) };
+    const modal = oscillator(0.7);
+    const displacement = new Float64Array(36);
+    displacement[4 * 6] = 1 / Math.sqrt(mass);
+    displacement[5 * 6] = 0.5 / Math.sqrt(mass);
+    modal.modes[0].displacement = displacement;
+    const roof = thaiResponseSpectrum(frame, modal, thai).directions[0].storeys[1];
+    expect(roof.drift).toBeCloseTo(roof.displacement, 12);
+    expect(roof.driftRatio).toBeCloseTo(roof.displacement / 3, 12);
   });
 
   it('processes both horizontal directions of a solved diaphragm building', () => {
