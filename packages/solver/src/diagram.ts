@@ -26,7 +26,7 @@ export type ForceKey = 'N' | 'V2' | 'V3' | 'T' | 'M2' | 'M3';
  * Internal forces along a member (sign convention: N tension +, M3 sagging +).
  * Deflection is the exact elastic curve: end displacements/rotations plus double integration of curvature.
  */
-export function memberStations(model: Model, res: LoadResult, memberId: string, n = 21, withDefl = true): Stations {
+export function memberStations(model: Model, res: LoadResult, memberId: string, n = 21, withDefl = true, extra?: (length: number) => number[]): Stations {
   const lk = lookup(model);
   const m = lk.member.get(memberId);
   if (!m) throw new Error(`member ${memberId} not found`);
@@ -72,8 +72,9 @@ export function memberStations(model: Model, res: LoadResult, memberId: string, 
   const ev = withDefl ? ul[7] - v(L) : 0, ew = withDefl ? ul[8] - w(L) : 0;
 
   const out: Stations = { L, s: [], N: [], V2: [], V3: [], T: [], M2: [], M3: [], defl: [], R, origin: pi };
-  for (let k = 0; k < n; k++) {
-    const s = (L * k) / (n - 1);
+  const regular = Array.from({ length: n }, (_, k) => (L * k) / (n - 1));
+  const positions = extra ? [...new Set([...regular, ...extra(L).filter((x) => x >= 0 && x <= L)])].sort((a, b) => a - b) : regular;
+  for (const s of positions) {
     const f = forces(s);
     out.s.push(s);
     out.N.push(f.N); out.V2.push(f.V2); out.V3.push(f.V3); out.T.push(f.T); out.M2.push(f.M2); out.M3.push(f.M3);

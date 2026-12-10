@@ -1,3 +1,5 @@
+import { UNIT_SYS, type UnitSys } from '../lib/units';
+import type { BeamCheck } from '@udomstr/solver';
 import type { Bars, BeamDesign, ColumnDesign, FootingDesign, PMPoint } from '@udomstr/solver';
 import { fmt } from '../lib/format';
 
@@ -29,7 +31,7 @@ export function BeamSection({ d, at = 'support', size = 170 }: { d: BeamDesign; 
   const cov = 40 * k, ds = (d.stirrup === 'RB9' ? 9 : 10) * k;
   const top = at === 'i' ? d.barsTopI : at === 'j' ? d.barsTopJ
     : at === 'support' ? (d.barsTopI.As >= d.barsTopJ.As ? d.barsTopI : d.barsTopJ)
-    : { ...d.barsTopI, n: 2, label: `2-DB${d.barsTopI.d} ต่อเนื่อง`, layers: 1 };
+    : (d.barsTopI.As <= d.barsTopJ.As ? d.barsTopI : d.barsTopJ);
   const bot = d.barsBot;
   const inner0 = x0 + cov + ds, inner1 = x0 + W - cov - ds;
   const items: JSX.Element[] = [];
@@ -41,8 +43,8 @@ export function BeamSection({ d, at = 'support', size = 170 }: { d: BeamDesign; 
       <rect x={x0 + cov} y={y0 + cov} width={W - 2 * cov} height={H - 2 * cov} rx={3} fill="none" stroke="var(--mute)" strokeWidth={Math.max(1, ds * 0.8)} />
       {items}
       <text x={size / 2} y={y0 - 8} textAnchor="middle" fontSize="11" fill="var(--mute)" fontFamily="var(--mono)">{d.b} × {d.h}</text>
-      <text x={size / 2} y={y0 + H + 16} textAnchor="middle" fontSize="11" fill={INK} fontFamily="var(--mono)">{at === 'mid' ? `ล่าง ${bot.label}` : `บน ${top.label}`}</text>
-      <text x={size / 2} y={y0 + H + 30} textAnchor="middle" fontSize="10.5" fill="var(--mute)" fontFamily="var(--mono)">{d.stirrup} @ {d.s} mm</text>
+      <text x={size / 2} y={y0 + H + 16} textAnchor="middle" fontSize="11" fill={INK} fontFamily="var(--mono)">{`บน ${top.label}`}</text>
+      <text x={size / 2} y={y0 + H + 30} textAnchor="middle" fontSize="10.5" fill="var(--mute)" fontFamily="var(--mono)">{`ล่าง ${bot.label}`}</text>
     </svg>
   );
 }
@@ -107,37 +109,32 @@ export function PMChart({ c, width = 300, height = 230 }: { c: ColumnDesign; wid
   );
 }
 
-/** Beam elevation: top bars over supports (L/3), bottom bars through, stirrup zones. */
 export function BeamElevation({ d, width = 320 }: { d: BeamDesign; width?: number }) {
-  const H = 70, pad = 14;
-  const W = width - 2 * pad;
-  const y0 = 18, yb = y0 + H;
-  const L3 = W / 3.5;
-  const st: JSX.Element[] = [];
-  const n = 22;
-  for (let i = 0; i <= n; i++) {
-    const x = pad + (W * i) / n;
-    const dense = i <= n / 4 || i >= (3 * n) / 4;
-    if (dense || i % 2 === 0) st.push(<line key={i} x1={x} x2={x} y1={y0 + 5} y2={yb - 5} stroke="var(--mute)" strokeWidth="0.9" />);
-  }
-  return (
-    <svg viewBox={`0 0 ${width} ${H + 46}`} width="100%" role="img" aria-label="รูปด้านคานและการเสริมเหล็ก">
-      <rect x={pad} y={y0} width={W} height={H} fill={CONC} stroke={INK} />
-      <rect x={pad - 10} y={y0} width={10} height={H + 26} fill="var(--line2)" />
-      <rect x={pad + W} y={y0} width={10} height={H + 26} fill="var(--line2)" />
-      {st}
-      <line x1={pad} x2={pad + L3} y1={y0 + 7} y2={y0 + 7} stroke={BAR} strokeWidth="3" />
-      <line x1={pad + W - L3} x2={pad + W} y1={y0 + 7} y2={y0 + 7} stroke={BAR} strokeWidth="3" />
-      <line x1={pad} x2={pad + W} y1={y0 + 10} y2={y0 + 10} stroke={BAR} strokeWidth="1.6" opacity=".7" />
-      <line x1={pad} x2={pad + W} y1={yb - 7} y2={yb - 7} stroke={BAR} strokeWidth="3" />
-      <g fontSize="10" fontFamily="var(--mono)" fill={INK}>
-        <text x={pad} y={y0 - 5}>{d.barsTopI.label}</text>
-        <text x={pad + W} y={y0 - 5} textAnchor="end">{d.barsTopJ.label}</text>
-        <text x={pad + W / 2} y={yb + 14} textAnchor="middle">ล่าง {d.barsBot.label} · {d.stirrup} @ {d.s}</text>
-        <text x={pad + W / 2} y={yb + 28} textAnchor="middle" fill="var(--mute)">L = {fmt(d.L, 2)} m · เหล็กบนยื่น L/3 จากหน้าเสา</text>
-      </g>
-    </svg>
-  );
+  const pad = 14, h = 51, span = width - 2 * pad;
+  return <svg viewBox={`0 0 ${width} 95`} width="100%" role="img" aria-label="ตำแหน่งตรวจเหล็กคาน">
+    <rect x={pad} y={12} width={span} height={h} fill={CONC} stroke={INK} />
+    {[0.08, 0.5, 0.92].map((t) => <line key={t} x1={pad + span * t} x2={pad + span * t} y1={12} y2={12 + h} stroke={BAR} strokeDasharray="4 3" />)}
+    <g fill={INK} fontSize="10" textAnchor="middle">
+      <text x={width / 2} y={79}>{d.stirrup} @ {d.s} mm · L = {fmt(d.L, 2)} m</text>
+      <text x={width / 2} y={92}>ตรวจระยะฝังยึดและระยะตัดเหล็กก่อนออกแบบก่อสร้าง</text>
+    </g>
+  </svg>;
+}
+
+export function BeamGoverningTable({ d, units = 'kN' }: { d: BeamDesign; units?: UnitSys }) {
+  const unit = UNIT_SYS[units];
+  const rows: [BeamCheck, string, number, string][] = [
+    ['mTopI', 'M3− ปลาย i', -d.top.i, unit.M], ['mTopMid', 'M3− กลางช่วง', -d.top.mid, unit.M],
+    ['mTopJ', 'M3− ปลาย j', -d.top.j, unit.M], ['mBot', 'M3+ ล่าง', d.bot, unit.M],
+    ['Vu', '|V2|', d.Vu, unit.F], ['Tu', '|T|', d.Tu, unit.M], ['defl', 'แอ่นตัวเทียบปลายคาน', d.defl, 'mm'],
+  ];
+  return <table className="table"><thead><tr><th>รายการ</th><th>ค่า</th><th>ชุดโหลดคุม · ระยะจาก i</th></tr></thead><tbody>
+    {rows.map(([key, label, value, u]) => {
+      const entry = d.governing?.[key];
+      return <tr key={key}><td>{label}</td><td className="num">{fmt(value * (key === 'defl' ? 1000 : unit.f), key === 'defl' ? 2 : unit.d)} {u}</td>
+        <td>{entry ? <>{entry.combo} · {fmt(entry.station, 2)} m{entry.member !== d.id && <><br />{entry.member}</>}</> : '—'}</td></tr>;
+    })}
+  </tbody></table>;
 }
 
 /** Square isolated footing in plan with the bar mesh. */

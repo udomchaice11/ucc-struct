@@ -6,16 +6,36 @@ import { MAX_NODES } from '../lib/modelSize';
 import FloatWin from './FloatWin';
 
 interface Row { label: string; v: string }
+const values = (rows: Row[]) => rows.map((r) => ({ ...r, v: r.v.trim() ? Number(r.v) : NaN }));
+function gridPositions(rows: Row[], spacing: boolean) {
+  const data = values(rows);
+  if (!spacing) return data.sort((a, b) => a.v - b.v);
+  let position = 0;
+  return data.map((row) => ({ ...row, v: position += row.v }));
+}
+function GridPreview({ xs, ys }: { xs: ReturnType<typeof values>; ys: ReturnType<typeof values> }) {
+  if (![...xs, ...ys].every((r) => Number.isFinite(r.v)) || xs.length < 2 || ys.length < 2) return null;
+  const x0 = xs[0].v, x1 = xs.at(-1)!.v, y0 = ys[0].v, y1 = ys.at(-1)!.v;
+  if (x1 <= x0 || y1 <= y0) return null;
+  const scale = Math.min(300 / (x1 - x0), 120 / (y1 - y0));
+  const x = (v: number) => 40 + (v - x0) * scale;
+  const y = (v: number) => 25 + (y1 - v) * scale;
+  return <svg className="grid-preview" viewBox="0 0 380 175" role="img" aria-label="ตัวอย่างแปลนกริด">
+    {xs.map(({ label, v }, i) => <g key={i}><line x1={x(v)} x2={x(v)} y1={y(y1)} y2={y(y0)} /><text x={x(v)} y={16} textAnchor="middle">{label || i + 1}</text></g>)}
+    {ys.map(({ label, v }, i) => <g key={i}><line x1={x(x0)} x2={x(x1)} y1={y(v)} y2={y(v)} /><text x={x(x0) - 8} y={y(v) + 4} textAnchor="end">{label || i + 1}</text></g>)}
+    <text x={190} y={167} textAnchor="middle">{fmt(x1 - x0, 2)} × {fmt(y1 - y0, 2)} m</text>
+  </svg>;
+}
 
-function Table({ title, rows, setRows, value }: { title: string; rows: Row[]; setRows: (r: Row[]) => void; value: string }) {
+function Table({ title, rows, setRows, value, spacing }: { title: string; rows: Row[]; setRows: (r: Row[]) => void; value: string; spacing?: boolean }) {
   return (
     <div>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
         <strong style={{ fontSize: 13.5 }}>{title}</strong>
-        <button type="button" className="btn" style={{ height: 30 }} onClick={() => setRows(value === 'h' ? [{ label: '', v: '3.5' }, ...rows] : [...rows, { label: '', v: String(Math.max(0, ...rows.map((r) => Number(r.v) || 0)) + 6) }])}><Plus size={14} />{value === 'h' ? 'เพิ่มชั้นบนสุด' : 'เพิ่ม'}</button>
+        <button type="button" className="btn" style={{ height: 30 }} onClick={() => setRows(value === 'h' ? [{ label: '', v: '3.5' }, ...rows] : [...rows, { label: '', v: spacing ? '6' : String(Math.max(0, ...rows.map((r) => Number(r.v) || 0)) + 6) }])}><Plus size={14} />{value === 'h' ? 'เพิ่มชั้นบนสุด' : 'เพิ่ม'}</button>
       </div>
       <table className="table grid-edit">
-        <thead><tr><th>ชื่อ</th><th className="r">{value === 'h' ? 'สูง (m)' : 'พิกัด (m)'}</th><th /></tr></thead>
+        <thead><tr><th>ชื่อ</th><th className="r">{value === 'h' ? 'สูง (m)' : spacing ? 'ระยะ (m)' : 'พิกัด (m)'}</th><th /></tr></thead>
         <tbody>
           {rows.map((r, k) => (
             <tr key={k}>
@@ -30,7 +50,7 @@ function Table({ title, rows, setRows, value }: { title: string; rows: Row[]; se
   );
 }
 
-/** Define › Grid & Stories: free grid ordinates and names, story heights and names (like ETABS "Edit Stories and Grid Data"). */
+/** Edit plan grid ordinates or spacings and preview story elevations. */
 export function GridStoryForm({ model, manual, onApply, onClose }: { model: Model; manual: boolean; onApply: (p: Partial<BuildingParams>) => void; onClose: () => void }) {
   const gx = model.meta?.gridX ?? [], gy = model.meta?.gridY ?? [], st = model.meta?.stories ?? [];
   const [xs, setXs] = useState<Row[]>(gx.length ? gx.map((g) => ({ label: g.label, v: String(g.x) })) : [{ label: 'A', v: '0' }, { label: 'B', v: '6' }]);
@@ -38,32 +58,52 @@ export function GridStoryForm({ model, manual, onApply, onClose }: { model: Mode
   const [hs, setHs] = useState<Row[]>(st.length > 1 ? st.slice(1).map((s, k) => ({ label: s.name, v: String(Math.round((s.z - st[k].z) * 1000) / 1000) })).reverse() : [{ label: '1F', v: '3.5' }]);
   const [base, setBase] = useState(st[0]?.name ?? 'Base');
   const [err, setErr] = useState('');
+  const [spacing, setSpacing] = useState(false);
+  const sx = gridPositions(xs, spacing), sy = gridPositions(ys, spacing);
+  const toggleSpacing = (next: boolean) => {
+    const convert = (rows: Row[]) => {
+      const positions = gridPositions(rows, spacing);
+      return positions.map((row, i) => ({ ...row, v: String(next && i ? row.v - positions[i - 1].v : row.v) }));
+    };
+    if (![...sx, ...sy].every((row) => Number.isFinite(row.v))) { setErr('แก้ค่าไม่ถูกต้องในตารางก่อนสลับโหมด'); return; }
+    setXs(convert(xs)); setYs(convert(ys)); setSpacing(next); setErr('');
+  };
   const apply = () => {
     if (xs.length < 2 || ys.length < 2 || hs.length < 1) return setErr('กำหนดกริดอย่างน้อย 2 แนวต่อแกน และอย่างน้อย 1 ชั้น');
     if ([...xs, ...ys, ...hs].some((r) => !r.v.trim() || !Number.isFinite(Number(r.v)))) return setErr('กรุณากรอกพิกัดและความสูงเป็นตัวเลข');
-    const numeric = (rows: Row[]) => rows.map((r) => ({ ...r, v: Number(r.v) }));
-    const sx = numeric(xs).sort((a, b) => a.v - b.v), sy = numeric(ys).sort((a, b) => a.v - b.v);
-    const spans = (r: ReturnType<typeof numeric>) => r.slice(1).map((x, k) => x.v - r[k].v);
-    const xSp = spans(sx), ySp = spans(sy), up = numeric(hs).reverse();
+    const spans = (r: ReturnType<typeof values>) => r.slice(1).map((x, k) => x.v - r[k].v);
+    const xSp = spans(sx), ySp = spans(sy), up = values(hs).reverse();
     if (xSp.some((v) => v <= 0) || ySp.some((v) => v <= 0)) return setErr('พิกัดกริดซ้ำกัน ระยะระหว่างกริดต้องมากกว่า 0');
     if (up.some((r) => r.v <= 0)) return setErr('ความสูงชั้นต้องมากกว่า 0');
+    if ([sx, sy, [...up, { label: base }]].some((rows) => {
+      const labels = rows.map((row) => row.label.trim()).filter(Boolean);
+      return new Set(labels).size !== labels.length;
+    })) return setErr('ชื่อกริดหรือชื่อชั้นซ้ำ');
     if (!manual && sx.length * sy.length * (up.length + 1) > MAX_NODES) return setErr(`จำนวนจุดต่อจากกริดเกิน ${MAX_NODES.toLocaleString()} จุด`);
     onApply({ gridOrigin: { x: sx[0].v, y: sy[0].v }, xSpans: xSp, ySpans: ySp, storyHeights: up.map((r) => r.v), xLabels: sx.map((r) => r.label), yLabels: sy.map((r) => r.label), storyNames: [base, ...up.map((r) => r.label)] });
     onClose();
   };
   let z = 0;
-  const elev = [...hs].reverse().map((r) => (z += Number(r.v)));
+  const elev = values(hs).reverse().map((r) => ({ label: r.label, z: z += r.v }));
   return (
     <FloatWin title="Grid & Stories · กริดและชั้น" onClose={onClose} width={640} x={90} y={110}
       footer={<><button className="btn" onClick={onClose}>ยกเลิก</button><button className="btn btn-primary" onClick={apply}>ใช้กับโมเดล</button></>}>
       <p className="dim" style={{ margin: 0, fontSize: 12.5 }}>กำหนดชื่อและพิกัดแต่ละกริดได้อิสระ ชั้นเรียงจากบนลงล่าง ชิ้นส่วนที่วาดมือยึดพิกัดเดิมเมื่อปรับกริด</p>
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1.2fr', gap: 14 }}>
-        <Table title="กริดแนว X" rows={xs} setRows={setXs} value="x" />
-        <Table title="กริดแนว Y" rows={ys} setRows={setYs} value="y" />
+      <div className="seg" role="group" aria-label="รูปแบบกรอกกริด">
+        <button aria-pressed={!spacing} onClick={() => toggleSpacing(false)}>พิกัดจริง</button>
+        <button aria-pressed={spacing} onClick={() => toggleSpacing(true)}>ระยะห่าง</button>
+      </div>
+      {spacing && <p className="dim">บรรทัดแรกคือพิกัดเริ่มต้น บรรทัดถัดไปคือระยะจากกริดก่อนหน้า</p>}
+      <div className="grid-preview-row">
+        <GridPreview xs={sx} ys={sy} />
+        <div><strong>ระดับชั้น (m)</strong><ol>{[...elev].reverse().map((e, i) => <li key={i}>{e.label || 'ชั้น'} · {Number.isFinite(e.z) ? fmt(e.z, 2) : '—'}</li>)}<li>{base || 'Base'} · 0.00</li></ol></div>
+      </div>
+      <div className="grid-story-fields">
+        <Table title="กริดแนว X" rows={xs} setRows={setXs} value="x" spacing={spacing} />
+        <Table title="กริดแนว Y" rows={ys} setRows={setYs} value="y" spacing={spacing} />
         <div>
           <Table title="ชั้น (บนลงล่าง)" rows={hs} setRows={setHs} value="h" />
           <div className="field" style={{ marginTop: 6 }}><label htmlFor="basename">ชื่อชั้นฐาน (ระดับ 0.00)</label><input id="basename" className="input" value={base} onChange={(e) => setBase(e.target.value.replace(/[\s/~@-]/g, ''))} /></div>
-          <p className="dim num" style={{ fontSize: 12, margin: '6px 0 0' }}>ระดับ: {[...elev].reverse().map((e) => fmt(e, 2)).join(' · ')} · 0.00</p>
         </div>
       </div>
       {err && <span className="err">{err}</span>}

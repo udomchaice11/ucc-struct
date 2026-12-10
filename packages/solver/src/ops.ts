@@ -3,7 +3,7 @@ import { rectSection, sectionName } from './generate';
 import { applyPtFrameLoads } from './ptLoads';
 import { validPtProfile } from './ptProfile';
 import { applyMassSource } from './massSource';
-import { panelEdgeLoads } from './slabs';
+import { panelEdgeLoads, slabLoadForCase } from './slabs';
 import { cfdWindCaseId, cfdWindLoads, type CfdWindDirection, type CfdWindSummary } from './windCfd';
 import type { Combo, Fix6, FoundationAssignment, Group, LoadCase, MemberDef, MemberLoad, Model, NodeDef, PtSlabLayout, SlabPanel } from './types';
 
@@ -22,6 +22,7 @@ export type Op =
   | { op: 'merge'; a: string; b: string }
   | { op: 'release'; members: string[]; end: 'i' | 'j' | 'both'; dofs: ReleaseDof[]; on: boolean }
   | { op: 'section'; members: string[]; b: number; h: number }
+  | { op: 'sectionRef'; members: string[]; section: string }
   | { op: 'columnOnBeam'; member: string; at: number; b: number; h: number }
   | { op: 'upturn'; members: string[]; on: boolean }
   | { op: 'group'; name: string; members: string[] }
@@ -39,12 +40,15 @@ export type Op =
   /** Uniform line load on members, kN/m, global Z (negative = downwards) */
   | { op: 'lineLoad'; members: string[]; case: string; w: number }
   | { op: 'assignFrameLoad'; member: string; case: string; w: number }
+  | { op: 'assignFrameLoads'; members: string[]; case: string; w: number }
+  | { op: 'diaphragm'; id: string; nodes: string[]; on: boolean }
   | { op: 'assignSlabLoad'; slab: string; case: string; q: number }
   /** Joint restraints UX UY UZ RX RY RZ; null removes the support */
   | { op: 'support'; nodes: string[]; fix: Fix6 | null }
   /** Slab panel on level z; its weight, SDL and LL go to the edge beams (kN/m², thickness m) */
   | { op: 'slab'; id?: string; replaceId?: string; x0: number; y0: number; x1: number; y1: number; z: number; type: 'two-way' | 'one-way-x' | 'one-way-y' | 'post-tensioned'; t: number; sdl: number; ll: number }
-  | { op: 'slabDelete'; ids: string[] };
+  | { op: 'slabDelete'; ids: string[] }
+  | { op: 'replicateStory'; members: string[]; from: number; to: number; loads: boolean; slabs: boolean };
 
 /** Stair loads per plan area (kN/m²) and line load on each supporting beam (kN/m). */
 export function stairLoads(o: { span: number; t: number; riser: number; tread: number; finish: number; ll: number }) {
@@ -187,8 +191,6 @@ function connectPoint(m: Model, x: number, y: number, z: number, hint: string): 
     const t = alongLine(coords(nodes.get(member.i)!), coords(nodes.get(member.j)!), [x, y, z]);
     if (t != null && t > TOL && t < 1 - TOL) splitMember(m, member.id, [t]);
   }
-  const dia = (m.diaphragms ?? []).find((d) => d.nodes.some((id) => Math.abs((m.nodes.find((nd) => nd.id === id)?.z ?? NaN) - z) < TOL));
-  if (dia && !dia.nodes.includes(n.id)) dia.nodes.push(n.id);
   return n;
 }
 
@@ -235,8 +237,132 @@ function ensureSection(m: Model, b: number, h: number, prefix: string): string {
 }
 
 /** Applies edits in order. Edits that point at members that no longer exist are skipped with a warning. */
+type MemberPlacement = Extract<Op, { op: 'addMember' }>;
+
+function insertMember(m: Model, o: MemberPlacement, warnings: string[], copy?: { member: MemberDef; loads: MemberLoad[] }): boolean {
+  const [x1, y1, z1] = o.p1, [x2, y2, z2] = o.p2;
+  if (Math.hypot(x2 - x1, y2 - y1, z2 - z1) < 0.01) { warnings.push('วาดชิ้นส่วน: จุดเริ่มและจุดปลายซ้ำกัน'); return false; }
+  const lo = z1 <= z2 ? o.p1 : o.p2, hi = z1 <= z2 ? o.p2 : o.p1;
+  const [pA, pB] = o.kind === 'column' ? [lo, hi] : [o.p1, o.p2];
+  const existingNodes = new Map(m.nodes.map((node) => [node.id, node]));
+  const overlap = m.members.find((member) => {
+    const i = alongLine(pA, pB, coords(existingNodes.get(member.i)!));
+    const j = alongLine(pA, pB, coords(existingNodes.get(member.j)!));
+    return i != null && j != null && Math.min(1, Math.max(i, j)) - Math.max(0, Math.min(i, j)) > TOL;
+  });
+  if (overlap) { warnings.push(`วาดชิ้นส่วน: แนวซ้อนกับ ${overlap.id}`); return false; }
+  const a = connectPoint(m, pA[0], pA[1], pA[2], `N${m.nodes.length + 1}`);
+  const b = connectPoint(m, pB[0], pB[1], pB[2], `N${m.nodes.length + 1}`);
+  if (m.members.some((q) => (q.i === a.id && q.j === b.id) || (q.i === b.id && q.j === a.id))) { warnings.push(`วาดชิ้นส่วน: มีชิ้นส่วนระหว่าง ${a.id} กับ ${b.id} แล้ว`); return false; }
+  const sec = copy?.member.section ?? ensureSection(m, o.size[0], o.size[1], o.kind === 'column' ? 'C' : 'B');
+  const mat = copy?.member.material ?? m.materials[0]?.id ?? 'C';
+  const newId = uniqueMemberId(m, `${o.kind === 'column' ? 'C' : 'B'}-${a.id}~${b.id}`);
+  m.members.push({ ...copy?.member, id: newId, name: undefined, i: a.id, j: b.id, section: sec, material: mat, kind: o.kind });
+  if (copy) m.memberLoads.push(...copy.loads.map((load) => ({ ...load, member: newId })));
+  if (o.kind === 'beam' && Math.abs(a.z - b.z) < TOL) {
+    // a beam drawn across other beams on the same level is connected to them where they cross
+    const cuts = [...new Set(m.members.flatMap((member) => [member.i, member.j]))].flatMap((id) => {
+      const node = existingNodes.get(id);
+      const t = node && alongLine(pA, pB, coords(node));
+      return t != null && t > TOL && t < 1 - TOL ? [t] : [];
+    });
+    for (const q of [...m.members]) {
+      if (q.id === newId || q.kind === 'column') continue;
+      const c = m.nodes.find((n) => n.id === q.i)!, d = m.nodes.find((n) => n.id === q.j)!;
+      if (Math.abs(c.z - a.z) > TOL || Math.abs(d.z - a.z) > TOL) continue;
+      const r = [b.x - a.x, b.y - a.y], s2 = [d.x - c.x, d.y - c.y];
+      const den = r[0] * s2[1] - r[1] * s2[0];
+      if (Math.abs(den) < 1e-9) continue;
+      const t = ((c.x - a.x) * s2[1] - (c.y - a.y) * s2[0]) / den;
+      const u = ((c.x - a.x) * r[1] - (c.y - a.y) * r[0]) / den;
+      if (t <= TOL || t >= 1 - TOL || u <= TOL || u >= 1 - TOL) continue;
+      splitMember(m, q.id, [u]);
+      cuts.push(t);
+    }
+    if (cuts.length) splitMember(m, newId, cuts);
+  }
+  const zBase = m.meta?.stories?.[0]?.z ?? Math.min(...m.nodes.map((n) => n.z));
+  for (const n of [a, b]) {
+    const free = !m.supports.some((s) => s.node === n.id);
+    if (free && o.kind === 'column' && Math.abs(n.z - zBase) < TOL) m.supports.push({ node: n.id, fix: [true, true, true, true, true, true] });
+  }
+  return true;
+}
+
+function markSlabContinuity(panel: SlabPanel, slabs: SlabPanel[]) {
+  const touch = (a: number, b: number, c: number, d: number) => Math.min(b, d) - Math.max(a, c) > 0.05;
+  for (const p of slabs) {
+    if (Math.abs(p.z - panel.z) > TOL) continue;
+    if (Math.abs(p.x1 - panel.x0) < TOL && touch(p.y0, p.y1, panel.y0, panel.y1)) { panel.continuous[0] = true; p.continuous[1] = true; }
+    if (Math.abs(p.x0 - panel.x1) < TOL && touch(p.y0, p.y1, panel.y0, panel.y1)) { panel.continuous[1] = true; p.continuous[0] = true; }
+    if (Math.abs(p.y1 - panel.y0) < TOL && touch(p.x0, p.x1, panel.x0, panel.x1)) { panel.continuous[2] = true; p.continuous[3] = true; }
+    if (Math.abs(p.y0 - panel.y1) < TOL && touch(p.x0, p.x1, panel.x0, panel.x1)) { panel.continuous[3] = true; p.continuous[2] = true; }
+  }
+}
+
+function replicateStory(model: Model, op: Extract<Op, { op: 'replicateStory' }>, warnings: string[]): Model | undefined {
+  const stories = model.meta?.stories ?? [];
+  const from = stories.findIndex((story) => story.z === op.from);
+  const to = stories.findIndex((story) => story.z === op.to);
+  const fail = (message: string) => { warnings.push(message); return undefined; };
+  if (from < 1 || to < 1 || from === to) return fail('เลือกชั้นต้นทางและปลายทางคนละชั้นเหนือฐาน');
+  const members = new Set(op.members);
+  const nodes = new Map(model.nodes.map((node) => [node.id, node]));
+  const frames = model.members.filter((item) => members.has(item.id));
+  const panels = op.slabs ? (model.meta?.slabs ?? []).filter((p) => p.z === op.from && p.type !== 'post-tensioned' && p.type !== 'cantilever') : [];
+  if ((!frames.length && !panels.length) || frames.length !== members.size) return fail('เลือกสมาชิกหรือพื้นต้นทางก่อนทำซ้ำ');
+  const draft = clone(model);
+  for (const member of frames) {
+    const a = nodes.get(member.i), b = nodes.get(member.j);
+    if (!a || !b || (member.kind !== 'beam' && member.kind !== 'column')) return fail(`${member.id}: คัดลอกได้เฉพาะคานในแปลนและเสาของชั้น`);
+    const point = (n: NodeDef): Vec3 | undefined => {
+      if (Math.abs(n.z - op.from) < TOL) return [n.x, n.y, op.to];
+      if (member.kind === 'column' && Math.abs(n.z - stories[from - 1].z) < TOL) return [n.x, n.y, stories[to - 1].z];
+      return undefined;
+    };
+    if (Math.abs(Math.max(a.z, b.z) - op.from) > TOL) return fail(`${member.id}: อยู่นอกชั้นต้นทาง`);
+    const p1 = point(a), p2 = point(b);
+    if (!p1 || !p2 || (member.kind === 'column' && a.z > b.z)) return fail(`${member.id}: ตรวจตำแหน่งและทิศปลายสมาชิก`);
+    const loads = op.loads ? model.memberLoads.filter((load) => load.member === member.id && !load.src) : [];
+    if (!insertMember(draft, { op: 'addMember', p1, p2, kind: member.kind, size: [0, 0] }, warnings, { member, loads })) return undefined;
+  }
+  for (const source of panels) {
+    const story = stories[to];
+    if (draft.meta?.slabs?.some((p) => Math.abs(p.z - story.z) < TOL && p.x0 < source.x1 - TOL && p.x1 > source.x0 + TOL && p.y0 < source.y1 - TOL && p.y1 > source.y0 + TOL)) {
+      return fail(`${source.id}: มีพื้นซ้อนในชั้น ${story.name}`);
+    }
+    let id = `${source.id}/${story.name}`;
+    for (let i = 2; draft.meta?.slabs?.some((p) => p.id === id); i++) id = `${source.id}/${story.name}.${i}`;
+    const thicknessLoad = source.dead - (source.sdl ?? 0);
+    const panel: SlabPanel = {
+      ...source, id, story: story.name, z: story.z, continuous: [false, false, false, false],
+      extraLoads: op.loads ? source.extraLoads : undefined,
+      dead: op.loads ? source.dead : thicknessLoad, sdl: op.loads ? source.sdl : 0, live: op.loads ? source.live : 0,
+    };
+    const type = panel.type === 'plank'
+      ? (panel.x1 - panel.x0 <= panel.y1 - panel.y0 ? 'one-way-x' : 'one-way-y')
+      : panel.type;
+    const cases = panel.cases ?? slabCases(draft, warnings);
+    panel.cases = cases;
+    const baseline = { ...panel, extraLoads: undefined };
+    for (const [kind, ids] of [['baseline', Object.values(cases)], ['extra', Object.keys(panel.extraLoads ?? {})]] as const) {
+      for (const caseId of new Set(ids)) {
+        const q = kind === 'baseline' ? slabLoadForCase(baseline, caseId) : panel.extraLoads![caseId];
+        if (!q) continue;
+        const { loads, missing } = panelEdgeLoads(draft, { ...panel, type }, q, caseId, id);
+        if (missing.length) return fail(`${source.id}: ชั้น ${story.name} ขาดคานขอบ ${missing.join(', ')}`);
+        draft.memberLoads.push(...loads.map((load) => kind === 'extra' ? { ...load, assignment: 'slab' as const } : load));
+      }
+    }
+    const existing = draft.meta?.slabs ?? [];
+    markSlabContinuity(panel, existing);
+    draft.meta = { ...draft.meta, slabs: [...existing, panel] };
+  }
+  return draft;
+}
+
 export function applyOps(base: Model, ops: Op[]): { model: Model; warnings: string[] } {
-  const m = clone(base);
+  let m = clone(base);
   const warnings: string[] = [];
   const has = (id: string) => m.members.some((x) => x.id === id);
   for (const o of ops) {
@@ -284,6 +410,15 @@ export function applyOps(base: Model, ops: Op[]): { model: Model; warnings: stri
           }
         }
         break;
+      case 'sectionRef': {
+        const selected = new Set(o.members);
+        if (!m.sections.some((section) => section.id === o.section) || [...selected].some((id) => !has(id))) {
+          warnings.push('ไม่พบหน้าตัดหรือสมาชิกที่เลือก');
+          break;
+        }
+        for (const member of m.members) if (selected.has(member.id)) member.section = o.section;
+        break;
+      }
       case 'section': {
         for (const id of o.members) {
           const mem = m.members.find((x) => x.id === id);
@@ -373,52 +508,12 @@ export function applyOps(base: Model, ops: Op[]): { model: Model; warnings: stri
         m.designGroups = m.designGroups.filter((x) => x.members.length);
         break;
       }
-      case 'addMember': {
-        const [x1, y1, z1] = o.p1, [x2, y2, z2] = o.p2;
-        if (Math.hypot(x2 - x1, y2 - y1, z2 - z1) < 0.01) { warnings.push('วาดชิ้นส่วน: จุดเริ่มและจุดปลายซ้ำกัน'); break; }
-        const lo = z1 <= z2 ? o.p1 : o.p2, hi = z1 <= z2 ? o.p2 : o.p1;
-        const [pA, pB] = o.kind === 'column' ? [lo, hi] : [o.p1, o.p2];
-        const existingNodes = new Map(m.nodes.map((node) => [node.id, node]));
-        const overlap = m.members.find((member) => {
-          const i = alongLine(pA, pB, coords(existingNodes.get(member.i)!));
-          const j = alongLine(pA, pB, coords(existingNodes.get(member.j)!));
-          return i != null && j != null && Math.min(1, Math.max(i, j)) - Math.max(0, Math.min(i, j)) > TOL;
-        });
-        if (overlap) { warnings.push(`วาดชิ้นส่วน: แนวซ้อนกับ ${overlap.id}`); break; }
-        const a = connectPoint(m, pA[0], pA[1], pA[2], `N${m.nodes.length + 1}`);
-        const b = connectPoint(m, pB[0], pB[1], pB[2], `N${m.nodes.length + 1}`);
-        if (m.members.some((q) => (q.i === a.id && q.j === b.id) || (q.i === b.id && q.j === a.id))) { warnings.push(`วาดชิ้นส่วน: มีชิ้นส่วนระหว่าง ${a.id} กับ ${b.id} แล้ว`); break; }
-        const sec = ensureSection(m, o.size[0], o.size[1], o.kind === 'column' ? 'C' : 'B');
-        const mat = m.materials[0]?.id ?? 'C';
-        const newId = uniqueMemberId(m, `${o.kind === 'column' ? 'C' : 'B'}-${a.id}~${b.id}`);
-        m.members.push({ id: newId, i: a.id, j: b.id, section: sec, material: mat, kind: o.kind });
-        if (o.kind === 'beam' && Math.abs(a.z - b.z) < TOL) {
-          // a beam drawn across other beams on the same level is connected to them where they cross
-          const cuts = [...new Set(m.members.flatMap((member) => [member.i, member.j]))].flatMap((id) => {
-            const node = existingNodes.get(id);
-            const t = node && alongLine(pA, pB, coords(node));
-            return t != null && t > TOL && t < 1 - TOL ? [t] : [];
-          });
-          for (const q of [...m.members]) {
-            if (q.id === newId || q.kind === 'column') continue;
-            const c = m.nodes.find((n) => n.id === q.i)!, d = m.nodes.find((n) => n.id === q.j)!;
-            if (Math.abs(c.z - a.z) > TOL || Math.abs(d.z - a.z) > TOL) continue;
-            const r = [b.x - a.x, b.y - a.y], s2 = [d.x - c.x, d.y - c.y];
-            const den = r[0] * s2[1] - r[1] * s2[0];
-            if (Math.abs(den) < 1e-9) continue;
-            const t = ((c.x - a.x) * s2[1] - (c.y - a.y) * s2[0]) / den;
-            const u = ((c.x - a.x) * r[1] - (c.y - a.y) * r[0]) / den;
-            if (t <= TOL || t >= 1 - TOL || u <= TOL || u >= 1 - TOL) continue;
-            splitMember(m, q.id, [u]);
-            cuts.push(t);
-          }
-          if (cuts.length) splitMember(m, newId, cuts);
-        }
-        const zBase = m.meta?.stories?.[0]?.z ?? Math.min(...m.nodes.map((n) => n.z));
-        for (const n of [a, b]) {
-          const free = !m.supports.some((s) => s.node === n.id);
-          if (free && o.kind === 'column' && Math.abs(n.z - zBase) < TOL) m.supports.push({ node: n.id, fix: [true, true, true, true, true, true] });
-        }
+      case 'addMember':
+        insertMember(m, o, warnings);
+        break;
+      case 'replicateStory': {
+        const out = replicateStory(m, o, warnings);
+        if (out) m = out;
         break;
       }
       case 'support': {
@@ -462,15 +557,7 @@ export function applyOps(base: Model, ops: Op[]): { model: Model; warnings: stri
           entry.missing.forEach((edge) => missing.add(edge));
         }
         if (missing.size) warnings.push(`พื้น ${id}: ขอบ ${[...missing].join(', ')} ไม่มีคานรองรับครบ น้ำหนักส่วนนั้นไม่ถูกถ่ายลงโครงสร้าง`);
-        // continuity with panels sharing an edge on the same level
-        const touch = (a: number, b: number, c: number, d: number) => Math.min(b, d) - Math.max(a, c) > 0.05;
-        for (const p of slabs) {
-          if (Math.abs(p.z - geometry.z) > TOL) continue;
-          if (Math.abs(p.x1 - x0) < TOL && touch(p.y0, p.y1, y0, y1)) { panel.continuous[0] = true; p.continuous[1] = true; }
-          if (Math.abs(p.x0 - x1) < TOL && touch(p.y0, p.y1, y0, y1)) { panel.continuous[1] = true; p.continuous[0] = true; }
-          if (Math.abs(p.y1 - y0) < TOL && touch(p.x0, p.x1, x0, x1)) { panel.continuous[2] = true; p.continuous[3] = true; }
-          if (Math.abs(p.y0 - y1) < TOL && touch(p.x0, p.x1, x0, x1)) { panel.continuous[3] = true; p.continuous[2] = true; }
-        }
+        markSlabContinuity(panel, slabs);
         m.meta = { ...m.meta, slabs: [...slabs, panel] };
         break;
       }
@@ -480,13 +567,42 @@ export function applyOps(base: Model, ops: Op[]): { model: Model; warnings: stri
         m.memberLoads = m.memberLoads.filter((l) => !l.src || !ids.has(l.src));
         break;
       }
-      case 'assignFrameLoad': {
-        if (!has(o.member) || !m.cases.some((item) => item.id === o.case) || !Number.isFinite(o.w)) {
+      case 'diaphragm': {
+        const nodes = new Map(m.nodes.map((node) => [node.id, node]));
+        const joints = new Set(o.nodes);
+        const id = o.id.trim();
+        const existing = m.diaphragms?.find((entry) => entry.id === id);
+        if (!joints.size || o.nodes.some((node) => !nodes.has(node)) || (o.on && !id)) {
+          warnings.push('ตรวจชื่อ diaphragm และจุดต่อที่เลือก');
+          break;
+        }
+        const first = nodes.get(o.nodes[0])!;
+        if (o.on && [...joints, ...(existing?.nodes ?? [])].some((node) => {
+          const n = nodes.get(node);
+          return !n || Math.abs(n.z - first.z) > TOL;
+        })) {
+          warnings.push('จุดต่อใน diaphragm ต้องอยู่ระดับเดียวกัน');
+          break;
+        }
+        m.diaphragms = (m.diaphragms ?? [])
+          .map((entry) => ({ ...entry, nodes: entry.nodes.filter((node) => !joints.has(node)) }))
+          .filter((entry) => entry.nodes.length || (o.on && entry.id === id));
+        if (o.on) {
+          const target = m.diaphragms.find((entry) => entry.id === id);
+          if (target) target.nodes.push(...joints);
+          else m.diaphragms.push({ id, nodes: [...joints] });
+        }
+        break;
+      }
+      case 'assignFrameLoad':
+      case 'assignFrameLoads': {
+        const members = new Set(o.op === 'assignFrameLoad' ? [o.member] : o.members);
+        if (!members.size || [...members].some((id) => !has(id)) || !m.cases.some((item) => item.id === o.case) || !Number.isFinite(o.w)) {
           warnings.push('ไม่พบคานหรือ Load Case หรือค่าโหลดไม่ถูกต้อง');
           break;
         }
-        m.memberLoads = m.memberLoads.filter((load) => !(load.assignment === 'frame' && load.member === o.member && load.case === o.case));
-        if (o.w !== 0) m.memberLoads.push({ member: o.member, case: o.case, dir: 'GZ', w: o.w, assignment: 'frame' });
+        m.memberLoads = m.memberLoads.filter((load) => !(load.assignment === 'frame' && members.has(load.member) && load.case === o.case));
+        if (o.w !== 0) for (const id of members) m.memberLoads.push({ member: id, case: o.case, dir: 'GZ', w: o.w, assignment: 'frame' });
         break;
       }
       case 'assignSlabLoad': {

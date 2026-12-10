@@ -6,7 +6,7 @@ import {
 } from '@udomstr/solver';
 import { fmt, ratioText } from '../lib/format';
 import { APP_NAME, APP_VERSION, Logo } from './Brand';
-import { BeamElevation, BeamSection, ColumnSection, FootingPlan, PMChart } from './RebarViews';
+import { BeamElevation, BeamGoverningTable, BeamSection, ColumnSection, FootingPlan, PMChart } from './RebarViews';
 import { storyDrift } from '../lib/results';
 import ReportPlan from './ReportPlan';
 import { RegulationSummary } from './SeismicRegulation';
@@ -56,15 +56,17 @@ f'c = ${fc} MPa ;  fy = ${fy} MPa ;  fys = ${fys} MPa ;  φ = 0.90 (ดัด), 
       <div className="eq">{line(d.top.i, d.barsTopI, '⁻')}</div>
       <h3>โมเมนต์ลบ ปลาย j</h3>
       <div className="eq">{line(d.top.j, d.barsTopJ, '⁻')}</div>
-      <h3>โมเมนต์บวก (กลางช่วง)</h3>
+      <h3>โมเมนต์ลบ (กลางช่วง)</h3>
+      <div className="eq">{line(d.top.mid, d.barsTopI.As <= d.barsTopJ.As ? d.barsTopI : d.barsTopJ, '⁻')}</div>
+      <h3>โมเมนต์บวกสูงสุด</h3>
       <div className="eq">{line(d.bot, d.barsBot, '⁺')}</div>
-      <h3>แรงเฉือน (ที่ระยะ d จากหน้าเสา)</h3>
+      <h3>แรงเฉือนในช่วง d ถึง L−d จากปลายสมาชิก</h3>
       <div className="eq">{`Vu = ${fmt(d.Vu, 2)} kN
 Vc = 0.17 √f'c b d = ${fmt(Vc, 2)} kN
 ใช้ ${d.stirrup} สองขา @ ${d.s} mm  →  φVn = 0.75 (Vc + Av fys d / s) = ${fmt(d.phiVn, 2)} kN  ${d.phiVn >= d.Vu ? '≥ Vu  ✓' : '< Vu  ✗'}`}</div>
       <h3>แรงบิดและการแอ่นตัว</h3>
       <div className="eq">{`Tu = ${fmt(d.Tu, 2)} kN·m ;  Tth = 0.75 × 0.083 √f'c (Acp² / pcp) = ${fmt(d.Tth, 2)} kN·m  ${d.Tu <= d.Tth ? '→ ละเลยแรงบิดได้  ✓' : '→ ต้องเสริมเหล็กรับแรงบิด'}
-Δ (D + L, ยืดหยุ่น หน้าตัดไม่แตกร้าว) = ${fmt(d.defl * 1000, 2)} mm ;  L/240 = ${fmt(d.deflAllow * 1000, 1)} mm  ${d.defl <= d.deflAllow ? '✓' : '✗'}`}</div>
+Δ (ชุดใช้งาน, ยืดหยุ่น หน้าตัดไม่แตกร้าว) = ${fmt(d.defl * 1000, 2)} mm ;  L/240 = ${fmt(d.deflAllow * 1000, 1)} mm  ${d.defl <= d.deflAllow ? '✓' : '✗'}`}</div>
     </>
   );
 }
@@ -100,6 +102,8 @@ export default function Report({ model, params, a, ds, ops, warnings, engineer, 
   const critCol = [...ds.columns].sort((x, y) => y.ratio - x.ratio)[0];
   const critFoot = [...ds.footings].sort((x, y) => y.Pu - x.Pu)[0];
   const beamExample = ds.beams.find((beam) => selected.includes(beam.id)) ?? critBeam;
+  const exampleMember = model.members.find((member) => member.id === beamExample?.id);
+  const beamMaterial = beamExample?.designMaterial ?? model.materials.find((item) => item.id === exampleMember?.material) ?? mat;
   const sampleBeamIsSelected = !!beamExample && selected.includes(beamExample.id);
   const statusOf = (items: { status: Status }[]): Status | undefined => !items.length ? undefined
     : items.some((item) => item.status === 'fail') ? 'fail' : items.some((item) => item.status === 'warn') ? 'warn' : 'ok';
@@ -282,7 +286,8 @@ export default function Report({ model, params, a, ds, ops, warnings, engineer, 
             <figure><figcaption>ปลาย j</figcaption><BeamSection d={beamExample} at="j" size={150} /></figure>
           </div>
           <BeamElevation d={beamExample} />
-          <BeamCalc d={beamExample} fc={fc} fy={fy} fys={fys} />
+          <BeamGoverningTable d={beamExample} />
+          <BeamCalc d={beamExample} fc={beamMaterial.fc ?? 24} fy={beamMaterial.fy ?? 390} fys={beamMaterial.fys ?? 235} />
           {beamExample.notes.map((n) => <p key={n} className="warn">{n}</p>)}
           <h3>ตารางคานทั้งหมด</h3>
           <table>

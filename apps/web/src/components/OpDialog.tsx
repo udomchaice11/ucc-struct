@@ -33,8 +33,8 @@ function Shell({ title, sub, children, onClose, onOk, okLabel = 'ใช้คำ
   );
 }
 
-export default function OpDialog({ kind, selected, defaults, cases = [], designNames = [], markPrefix = 'B', targetNote, onClose, onApply }: {
-  kind: DialogKind; selected: string[]; defaults: { b: number; h: number; colB: number; colH: number }; cases?: { id: string; name: string }[]; designNames?: string[]; markPrefix?: string;
+export default function OpDialog({ kind, selected, defaults, cases = [], sections = [], designNames = [], markPrefix = 'B', targetNote, onClose, onApply }: {
+  kind: DialogKind; selected: string[]; defaults: { b: number; h: number; colB: number; colH: number }; cases?: { id: string; name: string }[]; sections?: { id: string; name: string }[]; designNames?: string[]; markPrefix?: string;
   /** Support dialog: how the joints were chosen */
   targetNote?: string;
   onClose: () => void; onApply: (o: Op) => void;
@@ -53,6 +53,7 @@ export default function OpDialog({ kind, selected, defaults, cases = [], designN
   const [dz, setDz] = useState(0.3);
   const [color, setColor] = useState(SWATCHES[0]);
   const [lc, setLc] = useState(cases.find((c) => c.id === 'SDL')?.id ?? cases[0]?.id ?? 'DL');
+  const [sectionId, setSectionId] = useState('');
   const [w, setW] = useState(5);
   const nextMark = (p: string) => { let k = 1; while (designNames.includes(`${p}${k}`)) k++; return `${p}${k}`; };
   const [mark, setMark] = useState(nextMark(markPrefix));
@@ -80,8 +81,11 @@ export default function OpDialog({ kind, selected, defaults, cases = [], designN
       );
     case 'section':
       return (
-        <Shell title="เปลี่ยนหน้าตัด" sub={count} onClose={onClose} onOk={() => onApply({ op: 'section', members: selected, b, h })}>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+        <Shell title="เปลี่ยนหน้าตัด" sub={count} onClose={onClose} onOk={() => onApply(sectionId ? { op: 'sectionRef', members: selected, section: sectionId } : { op: 'section', members: selected, b, h })}>
+          <label className="field">หน้าตัดที่กำหนดไว้<select className="input" value={sectionId} onChange={(e) => setSectionId(e.target.value)}>
+            <option value="">กำหนดขนาดสี่เหลี่ยมเอง</option>{sections.map((section) => <option key={section.id} value={section.id}>{section.name}</option>)}
+          </select></label>
+          <div hidden={!!sectionId} style={{ display: sectionId ? 'none' : 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
             <NumField label="b" unit="m" value={b} min={0.1} max={3} onChange={setB} />
             <NumField label="h" unit="m" value={h} min={0.1} max={3} onChange={setH} />
           </div>

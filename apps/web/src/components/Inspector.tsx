@@ -1,10 +1,11 @@
 import { useMemo } from 'react';
 import { X } from 'lucide-react';
-import { memberExtreme, memberHandCheck, memberStations, type DesignSummary, type ForceKey, type LoadResult, type Model } from '@udomstr/solver';
+import { memberAxes, memberEnds, memberExtreme, memberHandCheck, memberStations, type DesignSummary, type ForceKey, type LoadResult, type Model } from '@udomstr/solver';
+import { memberStory } from '../lib/modelReview';
 import { supportName } from './opText';
 import { FORCE_LABEL, fmt, ratioText } from '../lib/format';
 import { UNIT_SYS, unitOf, type UnitSys } from '../lib/units';
-import { BeamElevation, BeamSection, ColumnSection, PMChart } from './RebarViews';
+import { BeamElevation, BeamGoverningTable, BeamSection, ColumnSection, PMChart } from './RebarViews';
 
 function Spark({ values, color, label, unit }: { values: number[]; color: string; label: string; unit: string }) {
   const w = 240, h = 52;
@@ -26,8 +27,8 @@ const STATUS_CHIP = { ok: ['ok', 'ผ่าน'], warn: ['warn', 'ตรวจ�
 
 const box = { display: 'flex', flexDirection: 'column', gap: 8, padding: 10, borderRadius: 12, border: '1px solid var(--line)', background: 'var(--bg2)' } as const;
 
-export default function Inspector({ model, result, design, selected, onSelect, units = 'kN', selectedNodes = [], onSelectNodes, onDesign }: {
-  model: Model; result: LoadResult | null; design: DesignSummary | null; selected: string[]; onSelect: (ids: string[]) => void; units?: UnitSys;
+export default function Inspector({ model, analysisModel = model, onRename, onLoads, result, design, selected, onSelect, units = 'kN', selectedNodes = [], onSelectNodes, onDesign }: {
+  model: Model; analysisModel?: Model; onRename?: (id: string) => void; onLoads?: (id: string) => void; result: LoadResult | null; design: DesignSummary | null; selected: string[]; onSelect: (ids: string[]) => void; units?: UnitSys;
   selectedNodes?: string[]; onSelectNodes?: (ids: string[]) => void;
   /** Runs the design (shown when design results are not available yet) */
   onDesign?: () => void;
@@ -36,8 +37,8 @@ export default function Inspector({ model, result, design, selected, onSelect, u
   const hand = useMemo(() => {
     const id = selected.length === 1 ? selected[0] : null;
     if (!id || !result) return null;
-    try { return memberHandCheck(model, result, id); } catch { return null; }
-  }, [model, result, selected]);
+    try { return result.end[id] ? memberHandCheck(analysisModel, result, id) : null; } catch { return null; }
+  }, [analysisModel, result, selected]);
   const critical = useMemo(() => {
     if (design) {
       return [...design.beams.map((b) => ({ id: b.id, kind: 'คาน', r: b.ratio, status: b.status })), ...design.columns.map((c) => ({ id: c.id, kind: 'เสา', r: c.ratio, status: c.status }))]
@@ -46,10 +47,9 @@ export default function Inspector({ model, result, design, selected, onSelect, u
     return [];
   }, [design]);
 
-  if (!result) return <p className="dim" style={{ margin: 0 }}>ยังไม่มีผลวิเคราะห์</p>;
   if (selectedNodes.length && !selected.length) {
     const nodes = model.nodes.filter((n) => selectedNodes.includes(n.id));
-    const idx = new Map(model.nodes.map((n, i) => [n.id, i]));
+    const idx = new Map(analysisModel.nodes.map((n, i) => [n.id, i]));
     return (
       <>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -59,16 +59,16 @@ export default function Inspector({ model, result, design, selected, onSelect, u
         <p className="dim" style={{ margin: 0, fontSize: 13 }}>ตั้งจุดรองรับได้ที่ Assign › จุดรองรับ</p>
         {nodes.slice(0, 6).map((n) => {
           const sp = model.supports.find((s) => s.node === n.id);
-          const r = result.reactions[n.id];
-          const k = idx.get(n.id)!;
-          const d = Array.from(result.disp.slice(k * 6, k * 6 + 3));
+          const r = result?.reactions[n.id];
+          const k = idx.get(n.id);
+          const d = k !== undefined && result ? Array.from(result.disp.slice(k * 6, k * 6 + 3)) : null;
           return (
             <div key={n.id} style={box}>
               <strong className="num" style={{ fontSize: 13 }}>{n.id}</strong>
               <table className="table"><tbody>
                 <tr><td className="mute">X, Y, Z</td><td className="r num">{fmt(n.x, 3)}, {fmt(n.y, 3)}, {fmt(n.z, 3)} m</td></tr>
                 <tr><td className="mute">จุดรองรับ</td><td className="r">{sp ? supportName(sp.fix) : '—'}</td></tr>
-                <tr><td className="mute">Ux, Uy, Uz · {result.id}</td><td className="r num">{d.map((v) => fmt(v * 1000, 2)).join(', ')} mm</td></tr>
+                {d && <tr><td className="mute">Ux, Uy, Uz · {result?.id}</td><td className="r num">{d.map((v) => fmt(v * 1000, 2)).join(', ')} mm</td></tr>}
                 {r && <tr><td className="mute">FX, FY, FZ</td><td className="r num">{r.slice(0, 3).map((v) => fmt(v * U.f, U.d)).join(', ')} {U.F}</td></tr>}
                 {r && <tr><td className="mute">MX, MY, MZ</td><td className="r num">{r.slice(3).map((v) => fmt(v * U.f, U.d)).join(', ')} {U.M}</td></tr>}
               </tbody></table>
@@ -126,8 +126,13 @@ export default function Inspector({ model, result, design, selected, onSelect, u
       </>
     );
   }
-  const st = memberStations(model, result, mem.id, 21);
-  const sec = model.sections.find((s) => s.id === mem.section)!;
+  const st = result?.end[mem.id] ? memberStations(analysisModel, result, mem.id, 21) : null;
+  const sec = model.sections.find((s) => s.id === mem.section);
+  const ni = model.nodes.find((n) => n.id === mem.i), nj = model.nodes.find((n) => n.id === mem.j);
+  const axes = ni && nj && ni.id !== nj.id ? memberAxes(...memberEnds(ni, nj, mem.offset), mem.angle ?? 0) : null;
+  const story = memberStory(model, mem);
+  const mark = model.designGroups?.find((group) => group.members.includes(mem.id))?.name;
+  const loads = model.memberLoads.filter((load) => load.member === mem.id);
   const keys: ForceKey[] = ['N', 'V2', 'V3', 'T', 'M2', 'M3'];
   const bd = design?.beams.find((b) => b.id === mem.id);
   const cd = design?.columns.find((c) => c.id === mem.id);
@@ -138,29 +143,38 @@ export default function Inspector({ model, result, design, selected, onSelect, u
         <div>
           <h2 className="num" style={{ fontSize: 15, fontFamily: 'var(--mono)' }}>{mem.name ?? mem.id}</h2>
           {mem.name && <span className="dim num">{mem.id} · </span>}
-          <span className="mute" style={{ fontSize: 13 }}>{mem.kind === 'column' ? 'เสา' : mem.upturn ? 'คานหงาย' : mem.offset ? `คานลดระดับ ${fmt(-(mem.offset.i?.[2] ?? 0) * 100, 0)} cm` : 'คาน'} · {sec.name} · L = <span className="num">{fmt(st.L, 2)}</span> m{(bd?.mark || cd?.mark) && <> · mark <strong>{bd?.mark ?? cd?.mark}</strong></>}</span>
+          <span className="mute" style={{ fontSize: 13 }}>{mem.kind === 'column' ? 'เสา' : mem.upturn ? 'คานหงาย' : mem.offset ? `คานลดระดับ ${fmt(-(mem.offset.i?.[2] ?? 0) * 100, 0)} cm` : 'คาน'} · {sec?.name ?? mem.section}{axes && <> · L = <span className="num">{fmt(axes.L, 2)}</span> m</>}{mark && <> · เบอร์ <strong>{mark}</strong></>}</span>
           {rel && <div style={{ fontSize: 12.5, color: 'var(--warn)' }}>ปลดแรง {rel}</div>}
         </div>
         <button className="icon-btn" onClick={() => onSelect([])} aria-label="ยกเลิกการเลือก"><X size={16} /></button>
       </div>
 
-      <details style={box} open={!bd && !cd}>
-        <summary style={{ cursor: 'pointer', fontWeight: 600, fontSize: 14 }}>คุณสมบัติ (Frame Information)</summary>
+      <div className="review-actions">
+        {onRename && <button className="btn" onClick={() => onRename(mem.id)}>ตั้งชื่อ</button>}
+        {onLoads && mem.kind !== 'column' && <button className="btn" onClick={() => onLoads(mem.id)}>กำหนดโหลดคาน</button>}
+      </div>
+      <details key={mem.id} style={box} open>
+        <summary>รูปทรงและคุณสมบัติ</summary>
         <table className="table"><tbody>
-          <tr><td className="mute">ปลาย i · j</td><td className="r num">{mem.i} · {mem.j}</td></tr>
-          <tr><td className="mute">หน้าตัด</td><td className="r">{sec.name}{sec.shape && <span className="num"> · {fmt(sec.shape.b * 100, 0)}×{fmt(sec.shape.h * 100, 0)} cm</span>}</td></tr>
-          <tr><td className="mute">A · I33 · I22</td><td className="r num">{fmt(sec.A, 4)} m² · {sec.I33.toExponential(2)} · {sec.I22.toExponential(2)} m⁴</td></tr>
-          <tr><td className="mute">วัสดุ</td><td className="r">{model.materials.find((x) => x.id === mem.material)?.name ?? mem.material}</td></tr>
-          {mem.offset && <tr><td className="mute">ระยะเยื้อง i / j</td><td className="r num">{(mem.offset.i ?? [0, 0, 0]).map((v) => fmt(v, 2)).join(',')} / {(mem.offset.j ?? [0, 0, 0]).map((v) => fmt(v, 2)).join(',')} m</td></tr>}
-          {(model.groups ?? []).filter((g) => g.members.includes(mem.id)).length > 0 && <tr><td className="mute">กลุ่ม</td><td className="r">{(model.groups ?? []).filter((g) => g.members.includes(mem.id)).map((g) => g.name).join(', ')}</td></tr>}
+          <tr><td>รหัสถาวร</td><td className="r num">{mem.id}</td></tr>
+          <tr><td>ชั้น</td><td className="r">{story?.name ?? 'นอกระดับชั้น'}</td></tr>
+          <tr><td>จุดต่อ i / j</td><td className="r num">{mem.i} / {mem.j}</td></tr>
+          <tr><td>หน้าตัด</td><td className="r">{sec?.name ?? mem.section}{sec?.shape && <> · {fmt(sec.shape.b * 100, 0)}×{fmt(sec.shape.h * 100, 0)} cm</>}</td></tr>
+          <tr><td>วัสดุ</td><td className="r">{model.materials.find((x) => x.id === mem.material)?.name ?? mem.material}</td></tr>
+          {[0, 1, 2].map((a) => axes && <tr key={a}><td>Local {a + 1} ใน XYZ</td><td className="r num">{Array.from(axes.R.slice(a * 3, a * 3 + 3), (v) => fmt(v, 3)).join(', ')}</td></tr>)}
+          {mem.offset && <tr><td>เยื้อง i / j</td><td className="r num">{(mem.offset.i ?? [0, 0, 0]).map((v) => fmt(v, 2)).join(',')} / {(mem.offset.j ?? [0, 0, 0]).map((v) => fmt(v, 2)).join(',')} m</td></tr>}
+          <tr><td>ปลดแรง i / j</td><td className="r">{rel || '—'}</td></tr>
+          <tr><td>กลุ่ม</td><td className="r">{model.groups?.filter((g) => g.members.includes(mem.id)).map((g) => g.name).join(', ') || '—'}</td></tr>
         </tbody></table>
-        {(() => {
-          const loads = model.memberLoads.filter((l) => l.member === mem.id);
-          if (!loads.length) return <span className="dim" style={{ fontSize: 12.5 }}>ไม่มีน้ำหนักบนชิ้นส่วน (นอกจากน้ำหนักตัวเอง)</span>;
-          const byCase = new Map<string, number>();
-          for (const l of loads) if (l.dir === 'GZ') byCase.set(l.case, (byCase.get(l.case) ?? 0) + ((l.w + (l.w2 ?? l.w)) / 2) * ((l.b ?? 1) - (l.a ?? 0)) * st.L);
-          return <span className="dim" style={{ fontSize: 12.5 }}>น้ำหนักบนชิ้นส่วน (รวมตามแนวดิ่ง): {[...byCase].map(([c, v]) => `${c} ${fmt(-v * U.f, 1)} ${U.F}`).join(' · ') || `${loads.length} รายการ`}</span>;
-        })()}
+      </details>
+      <details style={box}>
+        <summary>โหลดที่กำหนดและถ่ายจากพื้น ({loads.length})</summary>
+        <p className="dim">ทิศตาม Global / Local · น้ำหนักตัวเองตามตัวคูณของ Load Case</p>
+        {loads.length > 0 && <table className="table"><thead><tr><th>Case / ที่มา</th><th>ทิศ / ช่วง</th><th>ต้น → ปลาย</th></tr></thead><tbody>
+          {loads.map((l, index) => <tr key={index}><td>{l.case} · {l.src ?? (l.assignment === 'frame' ? 'กำหนดเอง' : 'โหลดบนชิ้นงาน')}</td>
+            <td>{l.dir} · {fmt((l.a ?? 0) * 100, 0)}–{fmt((l.b ?? 1) * 100, 0)}%</td>
+            <td>{fmt(l.w * U.f, U.d)} → {fmt((l.w2 ?? l.w) * U.f, U.d)} {l.dir === 'T' ? U.M : U.F}/m</td></tr>)}
+        </tbody></table>}
       </details>
       {bd && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: 10, borderRadius: 12, border: '1px solid var(--line)', background: 'var(--bg2)' }}>
@@ -168,18 +182,11 @@ export default function Inspector({ model, result, design, selected, onSelect, u
             <strong style={{ fontSize: 14 }}>เหล็กเสริมคาน</strong>
             <span className={`chip ${STATUS_CHIP[bd.status][0]}`}>{STATUS_CHIP[bd.status][1]} · <span className="num">{ratioText(bd.ratio)}</span></span>
           </div>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }}>
-            <BeamSection d={bd} at="support" size={130} />
-            <BeamSection d={bd} at="mid" size={130} />
+          <div className="inspector-stations">
+            {(['i', 'mid', 'j'] as const).map((at) => <div key={at}>{at === 'mid' ? 'กลางช่วง' : `ปลาย ${at}`}<BeamSection d={bd} at={at} size={130} /></div>)}
           </div>
           <BeamElevation d={bd} width={300} />
-          <table className="table"><tbody>
-            <tr><td className="mute">Mu⁻ i / j</td><td className="r num">{fmt(bd.top.i, 1)} / {fmt(bd.top.j, 1)} kN·m</td></tr>
-            <tr><td className="mute">Mu⁺</td><td className="r num">{fmt(bd.bot, 1)} kN·m</td></tr>
-            <tr><td className="mute">Vu / φVn</td><td className="r num">{fmt(bd.Vu, 1)} / {fmt(bd.phiVn, 1)} kN</td></tr>
-            <tr><td className="mute">Tu / Tth</td><td className="r num">{fmt(bd.Tu, 2)} / {fmt(bd.Tth, 2)} kN·m</td></tr>
-            <tr><td className="mute">Δ (D+L) / L/240</td><td className="r num">{fmt(bd.defl * 1000, 1)} / {fmt(bd.deflAllow * 1000, 1)} mm</td></tr>
-          </tbody></table>
+          <BeamGoverningTable d={bd} units={units} />
           {bd.notes.map((n) => <span key={n} style={{ fontSize: 12.5, color: 'var(--warn)' }}>{n}</span>)}
         </div>
       )}
@@ -195,6 +202,7 @@ export default function Inspector({ model, result, design, selected, onSelect, u
         </div>
       )}
 
+      {st && result ? <>
       <Spark values={st.M3.map((v) => v * U.f)} color="#e8613c" label={`M3 · ${result.id}`} unit={U.M} />
       <Spark values={st.V2.map((v) => v * U.f)} color="#2f7fe0" label={`V2 · ${result.id}`} unit={U.F} />
       {mem.kind === 'column' && <Spark values={st.N.map((v) => v * U.f)} color="#6d4ae0" label={`N · ${result.id}`} unit={U.F} />}
@@ -203,7 +211,8 @@ export default function Inspector({ model, result, design, selected, onSelect, u
         <tbody>{keys.map((k) => { const e = memberExtreme(st, k); return <tr key={k}><td className="mute" title={FORCE_LABEL[k]}>{k} <span className="dim">{unitOf(units, k)}</span></td><td className="r num">{fmt(e.min * U.f, U.d)}</td><td className="r num">{fmt(e.max * U.f, U.d)}</td></tr>; })}</tbody>
       </table>
       <p className="dim" style={{ fontSize: 12.5, margin: 0 }}>เครื่องหมาย: N ดึงเป็นบวก · M3 ท้องคานรับแรงดึงเป็นบวก</p>
-      {hand && (
+      </> : <p className="dim">ยังไม่มีผลวิเคราะห์ของสมาชิกนี้ในกรณีและระนาบที่เลือก</p>}
+      {hand && result && (
         <details style={box}>
           <summary style={{ cursor: 'pointer', fontWeight: 600, fontSize: 14 }}>ตรวจด้วยมือ (Hand check) · {result.id}</summary>
           {hand.steps.map((t) => <span key={t} className="num" style={{ fontSize: 12.5 }}>{t}</span>)}

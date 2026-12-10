@@ -1,18 +1,20 @@
 import { memberEnds, slabLoadForCase, unsupportedSlabEdges, type Model } from '@udomstr/solver';
 import { MAX_NODES } from './modelSize';
 
-export function checkModel(model: Model): string[] {
-  const errors: string[] = [...(model.meta?.ptErrors ?? [])];
+export type ModelIssue = { message: string; member?: string; node?: string; slab?: string };
+export function checkModel(model: Model): ModelIssue[] {
+  const errors: ModelIssue[] = (model.meta?.ptErrors ?? []).map((message) => ({ message }));
+  const issue = (message: string, target?: Omit<ModelIssue, 'message'>) => errors.push({ message, ...target });
   for (const [id, item] of Object.entries(model.meta?.cfdWind ?? {})) {
-    if (item.stale) errors.push(`${id}: คำนวณ CFD ใหม่ให้ตรงกับกรอบอาคารและระดับชั้นก่อน Run`);
+    if (item.stale) issue(`${id}: คำนวณ CFD ใหม่ให้ตรงกับกรอบอาคารและระดับชั้นก่อน Run`);
   }
-  if (model.meta?.lateral?.seismicInputError) errors.push(model.meta.lateral.seismicInputError);
+  if (model.meta?.lateral?.seismicInputError) issue(model.meta.lateral.seismicInputError);
   const nodes = new Map(model.nodes.map((node) => [node.id, node]));
   const sections = new Set(model.sections.map((section) => section.id));
   const materials = new Set(model.materials.map((material) => material.id));
-  if (nodes.size > MAX_NODES) errors.push(`โมเดลเกิน ${MAX_NODES.toLocaleString()} จุดต่อ · ลองเลือกวิเคราะห์ XY ทีละชั้น`);
-  if (!model.members.length) errors.push('โมเดลไม่มีชิ้นส่วนสำหรับวิเคราะห์');
-  if (nodes.size !== model.nodes.length) errors.push('พบรหัสจุดต่อซ้ำ');
+  if (nodes.size > MAX_NODES) issue(`โมเดลเกิน ${MAX_NODES.toLocaleString()} จุดต่อ · ลองเลือกวิเคราะห์ XY ทีละชั้น`);
+  if (!model.members.length) issue('โมเดลไม่มีชิ้นส่วนสำหรับวิเคราะห์');
+  if (nodes.size !== model.nodes.length) issue('พบรหัสจุดต่อซ้ำ');
   const memberIds = new Set<string>();
   const lengths = new Map<string, number>();
   const graph = new Map<string, string[]>();
@@ -22,24 +24,24 @@ export function checkModel(model: Model): string[] {
     else graph.set(i, [j]);
   };
   for (const member of model.members) {
-    if (memberIds.has(member.id)) errors.push(`${member.id}: รหัสชิ้นส่วนซ้ำ`);
+    if (memberIds.has(member.id)) issue(`${member.id}: รหัสชิ้นส่วนซ้ำ`, { member: member.id });
     memberIds.add(member.id);
     const i = nodes.get(member.i), j = nodes.get(member.j);
-    if (!i || !j) errors.push(`${member.id}: ไม่พบจุดปลาย`);
-    else if (Math.hypot(j.x - i.x, j.y - i.y, j.z - i.z) < 1e-8) errors.push(`${member.id}: ความยาวเป็นศูนย์`);
+    if (!i || !j) issue(`${member.id}: ไม่พบจุดปลาย`, { member: member.id });
+    else if (Math.hypot(j.x - i.x, j.y - i.y, j.z - i.z) < 1e-8) issue(`${member.id}: ความยาวเป็นศูนย์`, { member: member.id });
     else {
       connect(member.i, member.j); connect(member.j, member.i);
       const [a, b] = memberEnds(i, j, member.offset);
       lengths.set(member.id, Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]));
     }
-    if (!sections.has(member.section) || !materials.has(member.material)) errors.push(`${member.id}: ไม่พบหน้าตัดหรือวัสดุ`);
+    if (!sections.has(member.section) || !materials.has(member.material)) issue(`${member.id}: ไม่พบหน้าตัดหรือวัสดุ`, { member: member.id });
   }
   const groups = new Set<string>();
   for (const diaphragm of model.diaphragms ?? []) {
     const joints = [...new Set(diaphragm.nodes)];
     for (const id of joints) {
-      if (!nodes.has(id)) errors.push(`${diaphragm.id}: ไม่พบจุดต่อ ${id}`);
-      if (groups.has(id)) errors.push(`${id}: อยู่ใน diaphragm มากกว่าหนึ่งกลุ่ม`);
+      if (!nodes.has(id)) issue(`${diaphragm.id}: ไม่พบจุดต่อ ${id}`);
+      if (groups.has(id)) issue(`${id}: อยู่ใน diaphragm มากกว่าหนึ่งกลุ่ม`);
       groups.add(id);
     }
     const active = joints.filter((id) => graph.has(id));
@@ -48,7 +50,7 @@ export function checkModel(model: Model): string[] {
   const dim = model.analysis?.dim;
   const activeDofs = dim === 'XY' ? [2, 3, 4] : dim === 'XZ' ? [0, 2, 4] : [0, 1, 2, 3, 4, 5];
   const anchors = new Set(model.supports.filter((support) => activeDofs.some((dof) => support.fix[dof])).map((support) => support.node));
-  for (const support of model.supports) if (!nodes.has(support.node)) errors.push(`จุดรองรับ ${support.node}: ไม่พบจุดต่อ`);
+  for (const support of model.supports) if (!nodes.has(support.node)) issue(`จุดรองรับ ${support.node}: ไม่พบจุดต่อ`);
   const visited = new Set<string>();
   for (const id of graph.keys()) {
     if (visited.has(id)) continue;
@@ -61,19 +63,19 @@ export function checkModel(model: Model): string[] {
         if (!visited.has(next)) { visited.add(next); queue.push(next); }
       }
     }
-    if (!anchored) errors.push(`กลุ่มโครงที่จุด ${id} ไม่มีจุดรองรับในระนาบที่วิเคราะห์ · ตรวจการต่อคาน–เสาและกำหนดจุดรองรับ`);
+    if (!anchored) issue(`กลุ่มโครงที่จุด ${id} ไม่มีจุดรองรับในระนาบที่วิเคราะห์ · ตรวจการต่อคาน–เสาและกำหนดจุดรองรับ`, { node: id });
   }
 
   const caseIds = new Set(model.cases.map((item) => item.id));
-  if (!caseIds.size) errors.push('กำหนด Load Case อย่างน้อยหนึ่งรายการ');
-  if (caseIds.size !== model.cases.length) errors.push('พบรหัส Load Case ซ้ำ');
+  if (!caseIds.size) issue('กำหนด Load Case อย่างน้อยหนึ่งรายการ');
+  if (caseIds.size !== model.cases.length) issue('พบรหัส Load Case ซ้ำ');
   for (const load of model.nodalLoads) {
-    if (!graph.has(load.node)) errors.push(`${load.case}: โหลดที่ ${load.node} ไม่เชื่อมกับชิ้นส่วน`);
-    if (!caseIds.has(load.case)) errors.push(`${load.node}: ไม่พบ Load Case ${load.case}`);
+    if (!graph.has(load.node)) issue(`${load.case}: โหลดที่ ${load.node} ไม่เชื่อมกับชิ้นส่วน`, { node: load.node });
+    if (!caseIds.has(load.case)) issue(`${load.node}: ไม่พบ Load Case ${load.case}`);
   }
   const panelForces = new Map<string, Map<string, number>>();
   for (const load of model.memberLoads) {
-    if (!memberIds.has(load.member) || !caseIds.has(load.case)) errors.push(`${load.member}: ตรวจชิ้นส่วนและ Load Case ${load.case} ของโหลดแผ่`);
+    if (!memberIds.has(load.member) || !caseIds.has(load.case)) issue(`${load.member}: ตรวจชิ้นส่วนและ Load Case ${load.case} ของโหลดแผ่`, { member: load.member });
     if (!load.src || load.dir !== 'GZ') continue;
     const length = lengths.get(load.member) ?? 0;
     const force = -length * ((load.b ?? 1) - (load.a ?? 0)) * (load.w + (load.w2 ?? load.w)) / 2;
@@ -83,10 +85,10 @@ export function checkModel(model: Model): string[] {
   }
   for (const combination of model.combos) {
     const factors = Object.entries(combination.factors);
-    if (!factors.length || factors.some(([id, factor]) => !caseIds.has(id) || !Number.isFinite(factor))) errors.push(`${combination.id}: ตรวจ Load Case และตัวคูณในชุดรวมน้ำหนัก`);
+    if (!factors.length || factors.some(([id, factor]) => !caseIds.has(id) || !Number.isFinite(factor))) issue(`${combination.id}: ตรวจ Load Case และตัวคูณในชุดรวมน้ำหนัก`);
   }
   for (const { id, edges } of unsupportedSlabEdges(model)) {
-    errors.push(`พื้น ${id}: ขอบรับโหลด ${edges.join(', ')} ไม่มีคานรองรับครบ`);
+    issue(`พื้น ${id}: ขอบรับโหลด ${edges.join(', ')} ไม่มีคานรองรับครบ`, { slab: id });
   }
   for (const panel of model.meta?.slabs ?? []) {
     if (!panel.cases || panel.type === 'cantilever') continue;
@@ -97,9 +99,9 @@ export function checkModel(model: Model): string[] {
       const expected = slabLoadForCase(panel, id) * area;
       const actual = panelForces.get(panel.id)?.get(id) ?? 0;
       if (Math.abs(actual - expected) > Math.max(0.05, Math.abs(expected) * 0.01)) {
-        errors.push(`พื้น ${panel.id}: โหลด ${id} ถ่ายลงคานไม่ครบ · ตรวจขอบรับโหลดแล้วใช้ค่าพื้นอีกครั้ง`);
+        issue(`พื้น ${panel.id}: โหลด ${id} ถ่ายลงคานไม่ครบ · ตรวจขอบรับโหลดแล้วใช้ค่าพื้นอีกครั้ง`, { slab: panel.id });
       }
     }
   }
-  return [...new Set(errors)];
+  return [...new Map(errors.map((error) => [error.message, error])).values()];
 }

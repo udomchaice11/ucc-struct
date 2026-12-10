@@ -243,3 +243,70 @@ describe('drawing across beams', () => {
     expect(() => analyze(model)).not.toThrow();
   });
 });
+
+describe('workspace operations', () => {
+  it('replaces individual assignments in one batch while preserving transferred and legacy loads', () => {
+    const base = generateBuilding(defaultBuilding);
+    const ids = base.members.filter((item) => item.kind === 'beam').slice(0, 2).map((item) => item.id);
+    const keep = base.memberLoads.filter((item) => item.case === 'SDL' && ids.includes(item.member));
+    const assign = { op: 'assignFrameLoads', members: ids, case: 'SDL', w: -2.5 } as const;
+    const { model } = applyOps(base, [assign, { ...assign, w: -3 }]);
+    expect(model.memberLoads.filter((item) => item.assignment === 'frame')).toEqual(ids.map((id) => ({ case: 'SDL', member: id, dir: 'GZ', w: -3, assignment: 'frame' })));
+    for (const row of keep) expect(model.memberLoads).toContainEqual(row);
+    expect(applyOps(base, [assign, { ...assign, w: 0 }]).model.memberLoads).toEqual(base.memberLoads);
+  });
+
+  it('moves selected joints into a named rigid diaphragm and rejects mixed story joints', () => {
+    const base = generateBuilding({ ...defaultBuilding, diaphragm: false });
+    const at = (z: number) => base.nodes.filter((node) => node.z === z).slice(0, 4).map((node) => node.id);
+    const first = base.meta!.stories![1].z, second = base.meta!.stories![2].z;
+    const joints = at(first);
+    const { model, warnings } = applyOps(base, [
+      { op: 'diaphragm', id: 'D-A', nodes: joints, on: true },
+      { op: 'diaphragm', id: 'D-B', nodes: joints.slice(2), on: true },
+      { op: 'diaphragm', id: 'D-A', nodes: at(second).slice(0, 2), on: true },
+    ]);
+    expect(warnings).toHaveLength(1);
+    expect(model.diaphragms).toEqual([{ id: 'D-A', nodes: joints.slice(0, 2) }, { id: 'D-B', nodes: joints.slice(2) }]);
+  });
+
+  it('replicates framing, area loads and original assignments atomically', () => {
+    const base = generateBuilding({ ...defaultBuilding, modelSource: 'manual', xSpans: [4], ySpans: [4], storyHeights: [3, 4] });
+    const corners = [[0, 0], [4, 0], [4, 4], [0, 4]];
+    const ops = corners.map(([x, y], i) => {
+      const [a, b] = corners[(i + 1) % corners.length];
+      return { op: 'addMember' as const, kind: 'beam' as const, p1: [x, y, 3] as [number, number, number], p2: [a, b, 3] as [number, number, number], size: [0.25, 0.5] as [number, number] };
+    });
+    const first = applyOps(base, ops).model;
+    const members = first.members.map((m) => m.id);
+    const setup: Parameters<typeof applyOps>[1] = [
+      ...ops,
+      { op: 'slab', id: 'SOURCE', x0: 0, y0: 0, x1: 4, y1: 4, z: 3, type: 'one-way-x', t: 0.12, sdl: 1, ll: 2 },
+      { op: 'assignFrameLoads', members, case: 'SDL', w: -4 },
+      { op: 'assignSlabLoad', slab: 'SOURCE', case: 'LL', q: 1.5 },
+    ];
+    const copy = { op: 'replicateStory', members, from: 3, to: 7, loads: true, slabs: true } as const;
+    const { model, warnings } = applyOps(base, [...setup, copy]);
+    expect(warnings).toEqual([]);
+    expect(model.members).toHaveLength(8);
+    const destination = model.meta!.slabs!.find((panel) => panel.z === 7)!;
+    expect(destination.extraLoads?.LL).toBe(1.5);
+    expect(model.memberLoads.filter((load) => load.assignment === 'frame')).toHaveLength(8);
+    expect(model.memberLoads.filter((load) => load.src === destination.id && load.case === 'LL').reduce((sum, load) => sum - load.w * 4, 0)).toBeCloseTo(56);
+    const repeated = applyOps(base, [...setup, copy, copy]);
+    expect(repeated.warnings).toHaveLength(1);
+    expect(repeated.model.members).toEqual(model.members);
+    expect(repeated.model.memberLoads).toEqual(model.memberLoads);
+  });
+
+  it('traces the beam demand used for design to a solved combination and station', () => {
+    const model = generateBuilding(defaultBuilding);
+    const result = analyze(model);
+    const beam = designAll(model, result).beams.find((d) => !!d.governing?.Vu)!;
+    const trace = beam.governing!.Vu!;
+    const stations = memberStations(model, result.combos[trace.combo], trace.member, 21, false, () => [trace.station]);
+    expect(Math.abs(stations.V2[stations.s.indexOf(trace.station)])).toBeCloseTo(beam.Vu);
+    const defl = beam.governing?.defl;
+    if (defl) expect(model.combos.find((item) => item.id === defl.combo)?.kind).toBe('service');
+  });
+});

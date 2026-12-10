@@ -13,6 +13,9 @@ export function supportName(f: readonly boolean[]): string {
 /** One-line Thai description of a model edit. */
 export function opText(o: Op): string {
   switch (o.op) {
+    case 'assignFrameLoads': return `กำหนดโหลด ${o.case} ให้คาน ${o.members.length} ตัว`;
+    case 'replicateStory': return `ทำซ้ำชั้น ${o.from} → ${o.to} m`;
+    case 'diaphragm': return `${o.on ? 'กำหนด' : 'เอาออกจาก'} Diaphragm ${o.id} · ${o.nodes.length} จุด`;
     case 'cfdWind': return o.value ? `กำหนดแรงลม CFD ${o.direction} (${o.value.input.speed} m/s)` : `ลบแรงลม CFD ${o.direction}`;
     case 'foundation': return `กำหนดฐานราก ${o.node}`;
     case 'massSource': return 'กำหนด Mass Source';
@@ -25,6 +28,7 @@ export function opText(o: Op): string {
     case 'divide': return `แบ่ง ${o.members.length} ชิ้นเป็น ${o.n} ส่วน: ${o.members.slice(0, 4).join(', ')}${o.members.length > 4 ? ' …' : ''}`;
     case 'merge': return `รวม ${o.a} + ${o.b}`;
     case 'release': return `${o.on ? 'ปลด' : 'ยกเลิกปลด'} ${o.dofs.join('/')} ปลาย ${o.end === 'both' ? 'i และ j' : o.end} · ${o.members.length} ชิ้น`;
+    case 'sectionRef': return `กำหนดหน้าตัด ${o.section} · ${o.members.length} ชิ้น`;
     case 'section': return `เปลี่ยนหน้าตัดเป็น ${Math.round(o.b * 100)}×${Math.round(o.h * 100)} cm · ${o.members.length} ชิ้น`;
     case 'columnOnBeam': return `เสาตั้งบนคาน ${o.member} ที่ ${fmt(o.at * 100, 0)}% ขนาด ${Math.round(o.b * 100)}×${Math.round(o.h * 100)} cm`;
     case 'upturn': return `${o.on ? 'ตั้งเป็น' : 'ยกเลิก'}คานหงาย · ${o.members.length} ชิ้น`;

@@ -51,7 +51,12 @@ const stirrupDia = (fys: number) => (fys <= 300 ? 9 : 10);
 const stirrupName = (fys: number) => (fys <= 300 ? 'RB9' : 'DB10');
 
 // ───────────────────────── Beams ─────────────────────────
+export type BeamCheck = 'mTopI' | 'mTopMid' | 'mTopJ' | 'mBot' | 'Vu' | 'Tu' | 'defl';
+export type BeamGoverning = Partial<Record<BeamCheck, { combo: string; member: string; station: number }>>;
+
 export interface BeamDesign {
+  governing?: BeamGoverning;
+  designMaterial?: { fc: number; fy: number; fys: number };
   id: string;
   b: number; h: number; d: number; L: number;
   top: { i: number; j: number; mid: number };
@@ -67,6 +72,7 @@ export interface BeamDesign {
 
 /** Section, materials and design forces of one beam (or of a design group's envelope). b, h mm; L m; moments kN·m; forces kN; defl m. */
 export interface BeamInput {
+  governing?: BeamGoverning;
   id: string;
   b: number; h: number; L: number;
   fc: number; fy: number; fys: number;
@@ -83,33 +89,36 @@ export function beamDemands(model: Model, a: AnalysisResult, id: string): BeamIn
   const fc = mat.fc ?? 24, fy = mat.fy ?? 390, fys = mat.fys ?? 235;
   const b = (sec.shape?.b ?? 0.3) * 1000, h = (sec.shape?.h ?? 0.6) * 1000;
   const d = h - 40 - stirrupDia(fys) - 10;
-  let mTopI = 0, mTopJ = 0, mTopMid = 0, mBot = 0, Vu = 0, Tu = 0, L = 0;
+  const values: Record<BeamCheck, number> = { mTopI: 0, mTopMid: 0, mTopJ: 0, mBot: 0, Vu: 0, Tu: 0, defl: 0 };
+  const governing: BeamGoverning = {};
+  const update = (key: BeamCheck, value: number, combo: string, station: number) => {
+    if (value <= values[key]) return;
+    values[key] = value;
+    governing[key] = { combo, member: id, station };
+  };
+  let L = 0;
   for (const cb of model.combos) {
     if (cb.kind === 'service') continue;
     const r = a.combos[cb.id];
     if (!r) continue;
-    const st = memberStations(model, r, id, 21, false);
+    const st = memberStations(model, r, id, 21, false, (length) => [d / 1000, length - d / 1000]);
     L = st.L;
     st.s.forEach((s, k) => {
-      const M = st.M3[k];
-      if (M < 0) {
-        if (s <= 0.25 * L) mTopI = Math.max(mTopI, -M);
-        else if (s >= 0.75 * L) mTopJ = Math.max(mTopJ, -M);
-        else mTopMid = Math.max(mTopMid, -M);
-      } else mBot = Math.max(mBot, M);
-      if (s >= d / 1000 - 1e-9 && s <= L - d / 1000 + 1e-9) Vu = Math.max(Vu, Math.abs(st.V2[k]));
-      Tu = Math.max(Tu, Math.abs(st.T[k]));
+      const moment = st.M3[k];
+      if (moment < 0) update(s <= 0.25 * L ? 'mTopI' : s >= 0.75 * L ? 'mTopJ' : 'mTopMid', -moment, cb.id, s);
+      else update('mBot', moment, cb.id, s);
+      if (s >= d / 1000 - 1e-9 && s <= L - d / 1000 + 1e-9) update('Vu', Math.abs(st.V2[k]), cb.id, s);
+      update('Tu', Math.abs(st.T[k]), cb.id, s);
     });
   }
-  let defl = 0;
-  const S = model.combos.find((c) => c.kind === 'service');
-  if (S && a.combos[S.id]) {
-    const st = memberStations(model, a.combos[S.id], id, 21, true);
+  for (const cb of model.combos) {
+    if (cb.kind !== 'service' || !a.combos[cb.id]) continue;
+    const st = memberStations(model, a.combos[cb.id], id, 21, true);
     L = st.L;
     const z0 = st.defl[0][2], z1 = st.defl[st.defl.length - 1][2];
-    st.defl.forEach((dd, k) => { defl = Math.max(defl, Math.abs(dd[2] - (z0 + ((z1 - z0) * k) / (st.defl.length - 1)))); });
+    st.defl.forEach((dd, k) => update('defl', Math.abs(dd[2] - (z0 + (z1 - z0) * st.s[k] / L)), cb.id, st.s[k]));
   }
-  return { id, b, h, L, fc, fy, fys, mTopI, mTopJ, mTopMid, mBot, Vu, Tu, defl };
+  return { id, b, h, L, fc, fy, fys, ...values, governing };
 }
 
 /** Reinforcement of a rectangular beam from its design forces (ACI 318 strength design). */
@@ -146,12 +155,13 @@ export function designBeamSection(inp: BeamInput): BeamDesign {
   const ratio = Math.max(
     mTopI / phiMn(barsTopI.As, b, d, fc, fy),
     mTopJ / phiMn(barsTopJ.As, b, d, fc, fy),
+    mTopMid / phiMn(Math.min(barsTopI.As, barsTopJ.As), b, d, fc, fy),
     mBot / phiMn(barsBot.As, b, d, fc, fy),
     Vu / phiVn,
     deflAllow > 0 ? defl / deflAllow : 0,
   );
-  if (status === 'ok' && ratio > 1) status = 'fail';
-  return { id, b, h, d, L, top: { i: mTopI, j: mTopJ, mid: mTopMid }, bot: mBot, barsTopI, barsTopJ, barsBot, Vu, phiVn, stirrup: stirrupName(fys), s, Tu, Tth, defl, deflAllow, ratio, status, notes };
+  if (ratio > 1) status = 'fail';
+  return { id, b, h, d, L, governing: inp.governing, designMaterial: { fc, fy, fys }, top: { i: mTopI, j: mTopJ, mid: mTopMid }, bot: mBot, barsTopI, barsTopJ, barsBot, Vu, phiVn, stirrup: stirrupName(fys), s, Tu, Tth, defl, deflAllow, ratio, status, notes };
 }
 
 export function designBeam(model: Model, a: AnalysisResult, id: string): BeamDesign {
@@ -506,18 +516,28 @@ function designGroups(model: Model, a: AnalysisResult, beams: Map<string, BeamDe
     if (same.length < ids.length) notes.push('กลุ่มมีทั้งคานและเสา ออกแบบเฉพาะชนิดแรก');
     if (kind === 'beam') {
       const ins = same.map((id) => beamDemands(model, a, id));
-      if (new Set(ins.map((x) => `${x.b}x${x.h}`)).size > 1) notes.push('หน้าตัดในกลุ่มไม่เท่ากัน ใช้หน้าตัดเล็กสุดออกแบบ');
+      if (new Set(ins.map((x) => `${x.b}x${x.h}`)).size > 1) notes.push('หน้าตัดในกลุ่มไม่เท่ากัน ใช้หน้าตัดเล็กสุดคำนวณเบื้องต้น');
+      if (new Set(ins.map((x) => [x.fc, x.fy, x.fys].join('/'))).size > 1) notes.push('กำลังวัสดุในกลุ่มต่างกัน ควรแยกกลุ่มและตรวจสมาชิกตามวัสดุจริง');
       const sec = ins.reduce((p, q) => (q.b * q.h < p.b * p.h ? q : p));
-      const neg = Math.max(...ins.map((x) => Math.max(x.mTopI, x.mTopJ)));
+      const peak = (key: BeamCheck) => ins.reduce((p, q) => q[key] > p[key] ? q : p);
+      const i = peak('mTopI'), j = peak('mTopJ');
+      const neg = Math.max(i.mTopI, j.mTopJ);
+      const end = i.mTopI >= j.mTopJ ? i.governing?.mTopI : j.governing?.mTopJ;
+      const drift = (item: BeamInput) => item.L > 0 ? item.defl / item.L : 0;
+      const deflBeam = ins.reduce((p, q) => drift(q) > drift(p) ? q : p);
+      const governing: BeamGoverning = {
+        mTopI: end, mTopJ: end, mTopMid: peak('mTopMid').governing?.mTopMid, mBot: peak('mBot').governing?.mBot,
+        Vu: peak('Vu').governing?.Vu, Tu: peak('Tu').governing?.Tu, defl: deflBeam.governing?.defl,
+      };
       const env: BeamInput = {
-        ...sec, id: g.name,
+        ...sec, id: g.name, governing,
         L: Math.max(...ins.map((x) => x.L)),
         mTopI: neg, mTopJ: neg,
         mTopMid: Math.max(...ins.map((x) => x.mTopMid)),
         mBot: Math.max(...ins.map((x) => x.mBot)),
         Vu: Math.max(...ins.map((x) => x.Vu)),
         Tu: Math.max(...ins.map((x) => x.Tu)),
-        defl: Math.max(...ins.map((x) => (x.L > 0 ? x.defl / x.L : 0))) * Math.max(...ins.map((x) => x.L)),
+        defl: drift(deflBeam) * Math.max(...ins.map((x) => x.L)),
       };
       const d = designBeamSection(env);
       d.notes.push(...notes, `ออกแบบร่วม ${same.length} ชิ้น ใช้ค่ามากสุดของทุกชิ้น`);

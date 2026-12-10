@@ -20,8 +20,8 @@ const forces: { id: ForceKey | 'stress'; title: string }[] = [
   { id: 'stress', title: 'ความเค้น' },
 ];
 
-export default function ResultsDock({ model, ready, layer, display, axis, source, resultId, scale, showValues, labelDensity, onLayer, onDisplay, onAxis, onSource, onResult, onScale, onValues, onLabelDensity }: {
-  model: Model; ready: boolean; layer: ResultLayer; display: Display; axis?: DisplacementAxis; source: ResultSource;
+export default function ResultsDock({ model, ready, pane, layer, display, axis, source, resultId, scale, showValues, labelDensity, onLayer, onDisplay, onAxis, onSource, onResult, onScale, onValues, onLabelDensity }: {
+  model: Model; ready: boolean; pane: string; layer: ResultLayer; display: Display; axis?: DisplacementAxis; source: ResultSource;
   resultId: string; scale: number; showValues: boolean; labelDensity: LabelDensity;
   onLayer: (layer: ResultLayer) => void; onDisplay: (display: Display) => void; onAxis: (axis?: DisplacementAxis | 'beam') => void;
   onSource: (source: ResultSource) => void; onResult: (id: string) => void; onScale: (scale: number) => void; onValues: () => void; onLabelDensity: (density: LabelDensity) => void;
@@ -46,6 +46,7 @@ export default function ResultsDock({ model, ready, layer, display, axis, source
       {resultLayers.map(({ id, label }) => <button type="button" key={id} aria-pressed={layer === id} disabled={!ready && id !== 'model' && id !== 'loads'} onClick={() => onLayer(id)}>{label}</button>)}
     </div>
     <div className="results-dock__controls">
+      <span className="chip" title="คลิกมุมมองบนพื้นที่วาดเพื่อเปลี่ยนหน้าที่ตั้งค่า">{pane}</span>
       {layer === 'loads' ? <span className="mute">เลือก Load Case และคานหรือพื้นในแผงโหลด</span> : !ready ? <span className="mute">กด Run เพื่อเปิดผลวิเคราะห์</span> : <>
         {layer !== 'design' && <div className="results-dock__source" role="group" aria-label="แหล่งผลวิเคราะห์">
           <button type="button" aria-pressed={source === 'case'} disabled={!model.cases.length} onClick={() => onSource('case')}>Load Case</button>

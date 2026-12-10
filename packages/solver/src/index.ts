@@ -9,7 +9,7 @@ export { applyOps, autoGroups, floorModel, splitMember, memberLength, stairLoads
 export {
   designAll, designBeam, designColumn, designSlab, designFooting, flexureAs, phiMn, interaction, mCapacity, chooseBars, beta1, CONCRETE_DESIGN_CODES,
   designBeamSection, designColumnSection, designFootingSection, beamDemands, columnDemands,
-  type DesignSummary, type BeamDesign, type ColumnDesign, type SlabDesign, type FootingDesign, type Bars, type Status, type PMPoint,
+  type DesignSummary, type BeamCheck, type BeamDesign, type ColumnDesign, type SlabDesign, type FootingDesign, type Bars, type Status, type PMPoint,
   type BeamInput, type ColumnInput, type ColumnDemand, type DesignGroupResult, type ConcreteDesignCode,
 } from './design';
 export { benchmarks, relErr, type Benchmark, type BenchItem } from './benchmarks';
