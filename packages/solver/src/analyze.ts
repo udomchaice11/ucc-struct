@@ -3,7 +3,7 @@ import { segEquivalent } from './loads';
 import { SingularError } from './skyline';
 import { createLinearSystem, type LinearSolver, type SparseKernel, type SparseOrdering } from './linearSystem';
 import { prepareShell } from './shell';
-import { solveModes } from './modal';
+import { ModalConvergenceError, solveModes } from './modal';
 import type { AnalysisResult, LoadResult, MemberDef, Model, NodeDef, Seg, ShellForces } from './types';
 
 const DOF_NAMES = ['UX', 'UY', 'UZ', 'RX', 'RY', 'RZ'];
@@ -510,7 +510,13 @@ export function analyze(model: Model, progress?: (message: string) => void, { so
       }
     }
     progress?.(`Modal · คำนวณรูปโหมดจากเมทริกซ์มวลที่จุดต่อ · ขอ ${modal.count} โหมด`);
-    return solveModes(K, neq, map, masses, modal.count, progress);
+    try {
+      return solveModes(K, neq, map, masses, modal.count, progress);
+    } catch (error) {
+      if (!(error instanceof ModalConvergenceError)) throw error;
+      warnings.push(error.message);
+      return undefined;
+    }
   })() : undefined;
   const solveCase = (caseId: string, name: string, selfWeight: number): LoadResult => {
     const F = new Float64Array(ndof);

@@ -3,6 +3,8 @@ import type { ModalResult } from './types';
 
 export type JointEquationMap = ReadonlyArray<ReadonlyArray<{ eq: number; c: number }>>;
 
+export class ModalConvergenceError extends Error {}
+
 const dot = (a: Float64Array, b: Float64Array) => {
   let out = 0;
   for (let i = 0; i < a.length; i++) out += a[i] * b[i];
@@ -71,7 +73,8 @@ export function solveModes(
     }
   }
   if (!active.length) throw new Error('Modal ต้องมีมวลที่จุดต่อที่เคลื่อนที่ได้ · ตรวจ Mass Source และจุดรองรับ');
-  const size = Math.min(equations, active.length, requested + 6);
+  // Additional vectors keep frequency clusters near the requested cutoff inside the subspace.
+  const size = Math.min(equations, active.length, requested + Math.max(6, Math.ceil(requested * 0.75)));
   function massTimes(x: Float64Array) {
     const out = new Float64Array(equations);
     for (const { mass, terms } of active) {
@@ -141,5 +144,5 @@ export function solveModes(
     basis = orthonormalize(image);
     if (basis.length < count) break;
   }
-  throw new Error(`Modal ยังไม่ลู่เข้า · ค่าคลาดเคลื่อนสูงสุด ${Math.max(...modes.map((mode) => mode.error)).toExponential(2)}`);
+  throw new ModalConvergenceError(`Modal ยังไม่ลู่เข้า · ค่าคลาดเคลื่อนสูงสุด ${Math.max(...modes.map((mode) => mode.error)).toExponential(2)}`);
 }
