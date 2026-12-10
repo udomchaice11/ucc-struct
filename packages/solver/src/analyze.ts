@@ -203,6 +203,8 @@ export function rcmOrder(n: number, edges: (add: (a: number, b: number) => void)
 }
 
 export function analyze(model: Model, progress?: (message: string) => void): AnalysisResult {
+  const staleCfdWind = Object.entries(model.meta?.cfdWind ?? {}).find(([, item]) => item.stale);
+  if (staleCfdWind) throw new ModelError(`${staleCfdWind[0]}: คำนวณ CFD ใหม่ให้ตรงกับกรอบอาคารและระดับชั้นก่อน Run`);
   if (model.meta?.lateral?.seismicInputError) throw new ModelError(model.meta.lateral.seismicInputError);
   const t0 = now();
   const warnings: string[] = [];

@@ -4,12 +4,14 @@ import { applyPtFrameLoads } from './ptLoads';
 import { validPtProfile } from './ptProfile';
 import { applyMassSource } from './massSource';
 import { panelEdgeLoads } from './slabs';
+import { cfdWindCaseId, cfdWindLoads, type CfdWindDirection, type CfdWindSummary } from './windCfd';
 import type { Combo, Fix6, FoundationAssignment, Group, LoadCase, MemberDef, MemberLoad, Model, NodeDef, PtSlabLayout, SlabPanel } from './types';
 
 export type ReleaseDof = 'T' | 'M2' | 'M3';
 
 /** Model edits applied on top of a generated model (stored with the project). */
 export type Op =
+  | { op: 'cfdWind'; direction: CfdWindDirection; value: CfdWindSummary | null }
   | { op: 'foundation'; node: string; value: FoundationAssignment | null }
   | { op: 'massSource'; factors: Record<string, number> | null }
   | { op: 'ptLayout'; slab: string; layout: PtSlabLayout }
@@ -300,7 +302,28 @@ export function applyOps(base: Model, ops: Op[]): { model: Model; warnings: stri
         break;
       }
       case 'loadCase': {
+        if (m.meta?.cfdWind?.[o.value.id]) { warnings.push(`กรณี ${o.value.id} จัดการได้จากแผง CFD`); break; }
         m.cases = [...m.cases.filter((item) => item.id !== o.value.id), { ...o.value }];
+        break;
+      }
+      case 'cfdWind': {
+        const id = cfdWindCaseId(o.direction);
+        const cfdWind = { ...m.meta?.cfdWind };
+        if (o.value) {
+          if (o.direction !== o.value.input.direction || (!cfdWind[id] && m.cases.some((item) => item.id === id))) {
+            warnings.push(`เพิ่ม ${id} ไม่ได้ · รหัสซ้ำหรือทิศลมไม่ตรง`);
+            break;
+          }
+          if (!cfdWind[id]) m.cases.push({ id, kind: 'wind', name: `แรงลม CFD · ${o.direction}` });
+          cfdWind[id] = { summary: o.value };
+        } else {
+          if (!cfdWind[id]) break;
+          delete cfdWind[id];
+          m.cases = m.cases.filter((item) => item.id !== id);
+          m.combos = m.combos.filter((item) => !Object.hasOwn(item.factors, id));
+          m.nodalLoads = m.nodalLoads.filter((item) => item.case !== id);
+        }
+        m.meta = { ...m.meta, cfdWind };
         break;
       }
       case 'loadCombo': {
@@ -542,6 +565,18 @@ export function applyOps(base: Model, ops: Op[]): { model: Model; warnings: stri
     const error = applyMassSource(m, source.factors);
     if (error) warnings.push(error);
   }
+  const cfdRecords = m.meta?.cfdWind;
+  if (cfdRecords) {
+    const cfdCases = new Set(Object.keys(cfdRecords));
+    m.nodalLoads = m.nodalLoads.filter((load) => !cfdCases.has(load.case));
+    const updated = Object.fromEntries(Object.entries(cfdRecords).map(([id, record]) => {
+      const loads = cfdWindLoads(m, record.summary);
+      if (loads) m.nodalLoads.push(...loads);
+      else warnings.push(`${id}: กรอบอาคารหรือระดับชั้นเปลี่ยน · คำนวณ CFD ใหม่ก่อน Run`);
+      return [id, { ...record, stale: !loads }];
+    }));
+    m.meta = { ...m.meta, cfdWind: updated };
+  }
   const ptErrors = applyPtFrameLoads(m);
   if (m.meta) m.meta = { ...m.meta, ptErrors: ptErrors.length ? ptErrors : undefined };
   warnings.push(...ptErrors);
@@ -598,7 +633,7 @@ export function floorModel(full: Model, z: number): Model {
     cases,
     combos: full.combos.filter((c) => Object.keys(c.factors).every((k) => caseIds.has(k))),
     analysis: { dim: 'XY' },
-    meta: { ...full.meta, slabs: full.meta?.slabs?.filter((slab) => Math.abs(slab.z - z) < TOL), stories: full.meta?.stories?.filter((s) => Math.abs(s.z - z) < TOL) },
+    meta: { ...full.meta, cfdWind: undefined, slabs: full.meta?.slabs?.filter((slab) => Math.abs(slab.z - z) < TOL), stories: full.meta?.stories?.filter((s) => Math.abs(s.z - z) < TOL) },
   };
 }
 

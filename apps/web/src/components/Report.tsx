@@ -10,6 +10,7 @@ import { BeamElevation, BeamSection, ColumnSection, FootingPlan, PMChart } from 
 import { storyDrift } from '../lib/results';
 import ReportPlan from './ReportPlan';
 import { RegulationSummary } from './SeismicRegulation';
+import CfdPressures from './CfdPressures';
 import { opText } from './opText';
 
 const SLAB_TH: Record<string, string> = { 'two-way': 'สองทาง', 'one-way-x': 'ทางเดียว (พาด X)', 'one-way-y': 'ทางเดียว (พาด Y)', plank: 'แผ่นพื้นสำเร็จ + topping', cantilever: 'พื้นยื่น', 'post-tensioned': 'โพสเทนชัน · ยังไม่ได้ออกแบบ' };
@@ -125,6 +126,7 @@ export default function Report({ model, params, a, ds, ops, warnings, engineer, 
   const seismic = model.meta?.lateral?.seismic;
   const seismicCases = model.cases.filter((c) => c.kind === 'seismic' || c.id === 'EX' || c.id === 'EY');
   const lateralCases = ['EX', 'EY', 'WX', 'WY'].filter((id) => a.cases[id]);
+  const cfdCases = Object.entries(model.meta?.cfdWind ?? {}).filter(([id, item]) => !item.stale && a.cases[id]);
   const sum = (arr: number[]) => arr.reduce((s, v) => s + v, 0);
 
   return (
@@ -261,6 +263,14 @@ export default function Report({ model, params, a, ds, ops, warnings, engineer, 
           </Fragment>
         ))}
       </section>
+
+      {cfdCases.map(([id, { summary }]) => <section className="page" key={id}>
+        <h2>แรงลม CFD · {id}</h2>
+        <p>ลมพัดไปทาง {summary.input.direction} · ความเร็วขาเข้า {fmt(summary.input.speed, 1)} m/s · ความหนาแน่นอากาศ {fmt(summary.input.density, 3)} kg/m³</p>
+        <CfdPressures summary={summary} />
+        <p>จำลองการไหล 3 มิติรอบกรอบอาคารสี่เหลี่ยมและหลังคาราบ · Lattice Boltzmann D3Q19 · แรงดันเฉลี่ยเทียบอากาศด้านข้างที่ระดับเดียวกัน</p>
+        <p>แรงเฉลี่ยของผนังถ่ายสู่ระดับบนและล่างตามตำแหน่งแรง จากนั้นแบ่งให้จุดต่อริมผิว แรงหลังคาถ่ายลงจุดต่อชั้นบนสุดในแนวดิ่ง</p>
+      </section>)}
 
       {beamExample && (
         <section className="page">

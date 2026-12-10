@@ -1,3 +1,5 @@
+import type { CfdWindSummary } from './windCfd';
+
 // UCC STRUCT model schema v1 — units: kN, m, kPa (kN/m²)
 // Global axes: X, Y horizontal, Z up.
 // Member local axes: 1 along member (i → j), 2 "up" (global Z projected; global X for vertical members), 3 = 1 × 2.
@@ -203,6 +205,7 @@ export interface FoundationAssignment {
 }
 
 export interface ModelMeta {
+  cfdWind?: Record<string, { summary: CfdWindSummary; stale?: boolean }>;
   foundations?: FoundationAssignment[];
   ptErrors?: string[];
   mode?: 'building' | 'general' | 'bridge';

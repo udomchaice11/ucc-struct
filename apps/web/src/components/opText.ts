@@ -13,6 +13,7 @@ export function supportName(f: readonly boolean[]): string {
 /** One-line Thai description of a model edit. */
 export function opText(o: Op): string {
   switch (o.op) {
+    case 'cfdWind': return o.value ? `กำหนดแรงลม CFD ${o.direction} (${o.value.input.speed} m/s)` : `ลบแรงลม CFD ${o.direction}`;
     case 'foundation': return `กำหนดฐานราก ${o.node}`;
     case 'massSource': return 'กำหนด Mass Source';
     case 'ptLayout': return `กำหนดผัง PT ${o.slab}`;

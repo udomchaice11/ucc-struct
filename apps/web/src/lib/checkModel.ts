@@ -3,6 +3,9 @@ import { MAX_NODES } from './modelSize';
 
 export function checkModel(model: Model): string[] {
   const errors: string[] = [...(model.meta?.ptErrors ?? [])];
+  for (const [id, item] of Object.entries(model.meta?.cfdWind ?? {})) {
+    if (item.stale) errors.push(`${id}: คำนวณ CFD ใหม่ให้ตรงกับกรอบอาคารและระดับชั้นก่อน Run`);
+  }
   if (model.meta?.lateral?.seismicInputError) errors.push(model.meta.lateral.seismicInputError);
   const nodes = new Map(model.nodes.map((node) => [node.id, node]));
   const sections = new Set(model.sections.map((section) => section.id));

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   Anchor, Axis3d, Box, ChevronDown, ChevronUp, Eye, FileText, FlipVertical, FolderOpen, Footprints, Grid3x3, Hash, Layers3, LayoutGrid, Merge, Minimize2, Moon, MousePointer2,
   PanelRight, Pencil, Play, Ruler, Save, Scissors, Sparkles, Square, SquareDashed, SquareStack, Sun, Trash2, Undo2, Unlink, Upload, Wand2,
@@ -41,7 +41,9 @@ import { FORCE_LABEL, fmt } from '../lib/format';
 import type { Theme } from '../lib/theme';
 import { UNIT_SYS, unitOf, type UnitSys } from '../lib/units';
 
-type Form = 'foundations' | 'modelCheck' | 'runLog' | 'designCode' | 'massSource' | 'ptLayout' | 'memberLoads' | 'lateral' | 'roof' | 'loadDefinitions' | 'memberName' | 'reactions' | 'model' | 'grid' | 'materials' | 'sections' | 'loads' | 'groups' | 'analysis' | 'bench' | 'modules' | 'shortcuts' | 'about' | 'plans' | 'checks' | 'ai' | 'slabs' | 'start' | 'seismicRegulation';
+const WindCfd = lazy(() => import('../components/WindCfd'));
+
+type Form = 'foundations' | 'modelCheck' | 'runLog' | 'designCode' | 'massSource' | 'ptLayout' | 'memberLoads' | 'lateral' | 'windCfd' | 'roof' | 'loadDefinitions' | 'memberName' | 'reactions' | 'model' | 'grid' | 'materials' | 'sections' | 'loads' | 'groups' | 'analysis' | 'bench' | 'modules' | 'shortcuts' | 'about' | 'plans' | 'checks' | 'ai' | 'slabs' | 'start' | 'seismicRegulation';
 type ColorMode = 'type' | 'section' | 'group' | 'custom';
 type SlabDraw = { type: 'two-way' | 'one-way-x' | 'one-way-y' | 'post-tensioned'; t: number; sdl: number; ll: number };
 const COMPACT_WORKSPACE = '(max-width: 1200px)';
@@ -338,6 +340,11 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
   };
   const openForm = (f: Form) => setForms((x) => (x.includes(f) ? x : [...x, f]));
   const closeForm = (f: Form) => setForms((x) => x.filter((y) => y !== f));
+  const openWindCfd = () => {
+    setDraw('select');
+    closeForm('loads'); closeForm('lateral'); closeForm('memberLoads'); closeForm('loadDefinitions');
+    openForm('windCfd');
+  };
   const goView = (v: ViewPreset, win: 0 | 1 = active) => { if (win === 1) return; setViews((p) => (win === 0 ? [v, p[1]] : [p[0], v])); setNonce((n) => (win === 0 ? [n[0] + 1, n[1]] : [n[0], n[1] + 1])); };
   const addOp = (o: Op) => {
     const next = [...ops, o];
@@ -653,6 +660,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
       { label: 'วัสดุ · มาตรฐาน · น้ำหนักอาคาร…', run: () => openForm('materials') },
       { label: 'หน้าตัด (Frame Sections)…', run: () => openForm('sections') },
       { label: 'น้ำหนักบรรทุก ลม แผ่นดินไหว…', run: () => openForm('loads') },
+      { label: 'แรงลม CFD 3 มิติ…', run: openWindCfd },
       { label: 'แผ่นดินไหว · คัดกรองกฎกระทรวง 2564…', run: () => { closeForm('loads'); openForm('seismicRegulation'); } },
       { label: 'Load Cases / Load Combinations…', run: () => openForm('loadDefinitions') },
       { label: 'กลุ่มชิ้นส่วน (Groups)…', run: () => openForm('groups') },
@@ -729,7 +737,11 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
       { sep: true },
       { label: 'ที่มาและลูกศรแรงลม / แผ่นดินไหว…', checked: forms.includes('lateral'), run: () => {
         if (forms.includes('lateral')) closeForm('lateral');
-        else openForm('lateral');
+        else {
+          const available = full.cases.filter((item) => item.kind === 'wind' || item.kind === 'seismic');
+          if (available.length && !available.some((item) => item.id === lateralCase)) setLateralCase(available[0].id);
+          openForm('lateral');
+        }
       } },
       { label: 'การเคลื่อนตัวด้านข้าง', disabled: !result, items: (['X', 'Y', 'Z'] as const).map((axis) => ({
         label: `U${axis} · mm`, checked: displacement === axis,
@@ -1031,10 +1043,19 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
         <NumField label="ยกสันหลังคาจากชั้นบนสุด (0 = เอาออก)" unit="m" value={params.gableRise ?? 0} min={0} max={20} onChange={(value) => set('gableRise', value)} />
         <p className="warn" style={{ margin: 0 }}>จันทันต่อกับแนวเสาริมทั้งสองด้าน สันวิ่งแนว X และใช้หน้าตัดคานของอาคาร โปรแกรมยังไม่สร้างโหลดมุง แรงลมบนหลังคา หรือมวลแผ่นดินไหวหลังคาให้</p>
       </FloatWin>}
-      {forms.includes('lateral') && <FloatWin title="แรงลมและแผ่นดินไหว · วิธีสถิต" onClose={() => closeForm('lateral')} x={36} y={108} width={560}>
+      {forms.includes('lateral') && <FloatWin title={full.meta?.cfdWind?.[lateralCase] ? 'แรงลม CFD · แรงที่จุดต่อ' : 'แรงลมและแผ่นดินไหว · วิธีสถิต'} onClose={() => closeForm('lateral')} x={36} y={108} width={560}>
         <LateralResults model={full} caseId={lateralCase} onCase={setLateralCase} />
         {seismicSlabWarning && <p className="warn">ตรวจมวลแผ่นดินไหวหลังเพิ่มหรือลบพื้น</p>}
         {roofWarning && <p className="warn">สูตรและแรงด้านข้างนี้ยังไม่รวมน้ำหนักและแรงลมของโครงหลังคาจั่ว</p>}
+      </FloatWin>}
+      {forms.includes('windCfd') && <FloatWin title="แรงลม CFD 3 มิติ" onClose={() => closeForm('windCfd')} x={45} y={118} width={620}>
+        <Suspense fallback={<p role="status">กำลังเปิดเครื่องมือ CFD</p>}><WindCfd model={full}
+          onApply={(value) => addOp({ op: 'cfdWind', direction: value.input.direction, value })}
+          onRemove={(direction) => addOp({ op: 'cfdWind', direction, value: null })}
+          onShow={(caseId) => {
+            chooseView('none'); closeForm('windCfd'); setLateralCase(caseId); selectResult('case', caseId); openForm('lateral');
+          }}
+          onCombos={() => { closeForm('windCfd'); openForm('loadDefinitions'); }} /></Suspense>
       </FloatWin>}
       {forms.includes('loadDefinitions') && <FloatWin title="Define Loads" onClose={() => closeForm('loadDefinitions')} x={130} y={108} width={420}>
         <LoadDefinitions model={full} onApply={addOp} />
@@ -1056,6 +1077,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
         <p className="dim" style={{ margin: 0 }}>ส้มเป็นค่าบวก น้ำเงินเป็นค่าลบ · ดูแรงที่ฐานได้โดยเลือกชั้นฐานในแปลน</p>
       </FloatWin>}
       {forms.includes('loads') && <FloatWin title="น้ำหนักบรรทุก · ลม · แผ่นดินไหว" onClose={() => closeForm('loads')} x={140} y={110} width={400}>
+        <button className="btn" onClick={openWindCfd}>แรงลม CFD 3 มิติ</button>
         {manual || imported ? <>
           <button className="btn" onClick={() => { closeForm('loads'); showMemberLoads(appliedMode, loadTarget); }}>กำหนดโหลดรายคานและพื้น</button>
           <button className="btn" onClick={() => { closeForm('loads'); openForm('loadDefinitions'); }}>กำหนด Load Case / Load Combination</button>

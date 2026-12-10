@@ -970,7 +970,7 @@ class Ctl {
       for (const load of model.nodalLoads) {
         if (load.case !== lateralCase) continue;
         const vector = forces.get(load.node) ?? new THREE.Vector3();
-        forces.set(load.node, vector.add(new THREE.Vector3(load.F[0], load.F[1], 0)));
+        forces.set(load.node, vector.add(new THREE.Vector3(load.F[0], load.F[1], model.meta?.cfdWind?.[lateralCase] ? load.F[2] : 0)));
       }
       const max = [...forces.values()].reduce((v, force) => Math.max(v, force.length()), 0);
       const units = UNIT_SYS[this.props.units ?? 'kN'];
@@ -984,7 +984,7 @@ class Ctl {
         const anchor = new THREE.Vector3(node.x, node.y, node.z + 0.006);
         const start = anchor.clone().addScaledVector(direction, -length);
         const neck = anchor.clone().addScaledVector(direction, -length * 0.23);
-        const normal = new THREE.Vector3(-direction.y, direction.x, 0);
+        const normal = Math.abs(direction.z) > 0.95 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(-direction.y, direction.x, 0).normalize();
         const left = neck.clone().addScaledVector(normal, length * 0.10);
         const right = neck.clone().addScaledVector(normal, -length * 0.10);
         positions.push(...start.toArray(), ...anchor.toArray(), ...left.toArray(), ...anchor.toArray(), ...right.toArray(), ...anchor.toArray());
