@@ -1,0 +1,11 @@
+.building-report-bar { z-index: 2; flex-wrap: wrap; align-items: end; }
+.building-report-bar strong { margin-inline-end: auto; align-self: center; }
+.building-report-bar label { white-space: nowrap; }
+.building-report .page { scroll-margin-top: 100px; overflow-wrap: anywhere; }
+.building-report article + article { margin-top: 20px; padding-top: 8px; border-top: 1px solid #cfd8e3; }
+.building-report .page tbody th { background: transparent; }
+@media print {
+  .building-report thead { display: table-header-group; }
+  .building-report h2, .building-report h3 { break-after: avoid; }
+  .building-report .page { overflow: visible; }
+}

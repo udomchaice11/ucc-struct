@@ -36,3 +36,8 @@ export { checkPunching, checkPtService, type PunchingInput, type PtServiceInput,
 export { checkSteelI, type SteelIInput } from './steelDesign';
 export { checkBeamSeismic, checkColumnJoint, checkColumnHoops, checkColumnSeismicShear, type BeamSeismicInput, type ColumnJointInput, type ColumnHoopInput, type ColumnSeismicShearInput } from './seismicDetail';
 export { modelPunching } from './modelPunching';
+
+export { designPunchingStuds, type PunchingStudInput } from './punchingStuds';
+export { checkPtAcceptance, type PtAcceptanceInput } from './ptAcceptance';
+export { checkEitBeam, type EitBeamInput } from './eitBeam';
+export { TIS_H_SOURCE, TIS_H_PROFILES, tisHGeometry } from './tisProfiles';

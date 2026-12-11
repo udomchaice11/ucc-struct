@@ -2,19 +2,20 @@ import { useEffect, useRef } from 'react';
 import { memberStations, type LoadResult, type Model, type NodeDef } from '@udomstr/solver';
 import { slabLoadForCase } from '../lib/appliedLoads';
 import { fmt } from '../lib/format';
+import { reportUnit, type ReportLanguage, type ReportUnits } from './EngineeringChecks';
 import { LabelSpace } from '../lib/labelSpace';
 
 type PlanKind = 'frame' | 'load' | 'M3' | 'V2' | 'UZ' | 'reaction';
-const captions: Record<PlanKind, string> = {
-  frame: 'คาน เสา และแผงพื้น',
-  load: 'โหลดพื้น q (kN/m²) · โหลดคาน q̄z (kN/m) เฉลี่ยตลอดชิ้น เฉพาะโหลด Global Z ที่กำหนด',
-  M3: 'โมเมนต์ M3 (kN·m) · ป้ายแสดงค่าสูงสุดสัมบูรณ์พร้อมเครื่องหมาย',
-  V2: 'แรงเฉือน V2 (kN) · ป้ายแสดงค่าสูงสุดสัมบูรณ์พร้อมเครื่องหมาย',
-  UZ: 'การเคลื่อนตัวแนวดิ่งที่จุดต่อ UZ (mm) · ลบคือเคลื่อนลง',
-  reaction: 'แรงปฏิกิริยาแนวดิ่ง RZ ที่จุดรองรับ (kN) · บวกคือแรงขึ้น',
-};
+const captions = (f: string, m: string, d: string, q: string, p: string): Record<PlanKind, [string, string]> => ({
+  frame: ['คาน เสา และแผงพื้น', 'Framing and floor panels'],
+  load: [`โหลดพื้น q (${p}) · โหลดคาน q̄z (${q}) เฉลี่ยตลอดชิ้น เฉพาะโหลด Global Z ที่กำหนด`, `Floor load q (${p}) and beam-average q̄z (${q}), applied global-Z loads`],
+  M3: [`โมเมนต์ M3 (${m}) · ค่าสูงสุดสัมบูรณ์พร้อมเครื่องหมาย`, `Moment M3 (${m}) · signed absolute maximum`],
+  V2: [`แรงเฉือน V2 (${f}) · ค่าสูงสุดสัมบูรณ์พร้อมเครื่องหมาย`, `Shear V2 (${f}) · signed absolute maximum`],
+  UZ: [`การเคลื่อนตัวแนวดิ่ง UZ (${d}) · ลบคือเคลื่อนลง`, `Vertical displacement UZ (${d}) · negative down`],
+  reaction: [`แรงปฏิกิริยาแนวดิ่ง RZ (${f}) · บวกคือแรงขึ้น`, `Vertical support reaction RZ (${f}) · positive upwards`],
+});
 
-function drawPlan(ctx: CanvasRenderingContext2D, model: Model, level: number, kind: PlanKind, result: LoadResult, width: number, height: number, factors: Record<string, number>) {
+function drawPlan(ctx: CanvasRenderingContext2D, model: Model, level: number, kind: PlanKind, result: LoadResult, width: number, height: number, factors: Record<string, number>, units: ReportUnits) {
   const indices = new Map(model.nodes.map((node, index) => [node.id, { node, index }]));
   const onLevel = (z: number) => Math.abs(z - level) < 1e-6;
   const levelNodes = model.nodes.filter((node) => onLevel(node.z));
@@ -39,6 +40,7 @@ function drawPlan(ctx: CanvasRenderingContext2D, model: Model, level: number, ki
   const tag = (value: string, px: number, py: number, color = ink, priority = 0) => {
     labels.push({ value, x: px, y: py, color, priority });
   };
+  const factor = (dimension: Parameters<typeof reportUnit>[0]) => reportUnit(dimension, units).factor;
   const loadFactors = Object.entries(factors);
   const beamLoads = new Map<string, number>();
   if (kind === 'load') for (const load of model.memberLoads) {
@@ -46,11 +48,25 @@ function drawPlan(ctx: CanvasRenderingContext2D, model: Model, level: number, ki
     const q = ((load.w + (load.w2 ?? load.w)) / 2) * ((load.b ?? 1) - (load.a ?? 0)) * (factors[load.case] ?? 0);
     beamLoads.set(load.member, (beamLoads.get(load.member) ?? 0) + q);
   }
+  if (kind === 'frame' && !panels.length) {
+    ctx.fillStyle = '#e4f0ef';
+    ctx.strokeStyle = '#89a9ab';
+    ctx.lineWidth = 1;
+    for (const shell of model.shells ?? []) {
+      const nodes = shell.nodes.map((id) => indices.get(id)?.node);
+      if (nodes.some((n) => !n || !onLevel(n.z))) continue;
+      ctx.beginPath();
+      nodes.forEach((node, i) => i === 0 ? ctx.moveTo(x(node!.x), y(node!.y)) : ctx.lineTo(x(node!.x), y(node!.y)));
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+  }
   for (const panel of panels) {
     ctx.fillStyle = kind === 'load' ? '#faf0df' : '#e4f0ef';
     ctx.fillRect(x(panel.x0), y(panel.y1), (panel.x1 - panel.x0) * scale, (panel.y1 - panel.y0) * scale);
     if (panels.length > 70) continue;
-    const label = kind === 'frame' ? panel.id : `q ${fmt(loadFactors.reduce((sum, [id, factor]) => sum + factor * slabLoadForCase(panel, id), 0), 2)}`;
+    const label = kind === 'frame' ? panel.id : `q ${fmt(loadFactors.reduce((sum, [id, factor]) => sum + factor * slabLoadForCase(panel, id), 0) * factor('kN/m²'), 2)}`;
     tag(label, x((panel.x0 + panel.x1) / 2), y((panel.y0 + panel.y1) / 2), kind === 'load' ? '#875017' : ink);
   }
   ctx.setLineDash([7, 6]);
@@ -98,14 +114,14 @@ function drawPlan(ctx: CanvasRenderingContext2D, model: Model, level: number, ki
     }
     if (beams.length <= 60) {
       const i = values.reduce((best, value, index) => Math.abs(value) > Math.abs(values[best]) ? index : best, 0);
-      if (Math.abs(values[i]) > peak * 0.03) tag(fmt(values[i], 1), ...offset(positions[i] / length, values[i]), values[i] >= 0 ? positive : negative, Math.abs(values[i]) / peak);
+      if (Math.abs(values[i]) > peak * 0.03) tag(fmt(values[i] * factor(kind === 'M3' ? 'kN·m' : 'kN'), 1), ...offset(positions[i] / length, values[i]), values[i] >= 0 ? positive : negative, Math.abs(values[i]) / peak);
     }
   }
   for (const { member, a, b } of beams) {
     line(x(a.x), y(a.y), x(b.x), y(b.y), ink, kind === 'frame' ? 5 : 2);
     if (beams.length > 60) continue;
     const q = beamLoads.get(member.id) ?? 0;
-    const label = kind === 'frame' ? member.name ?? member.id : kind === 'load' && Math.abs(q) > 1e-9 ? `q̄z ${fmt(q, 1)}` : '';
+    const label = kind === 'frame' ? member.name ?? member.id : kind === 'load' && Math.abs(q) > 1e-9 ? `q̄z ${fmt(q * factor('kN/m'), 1)}` : '';
     if (label) tag(label, x((a.x + b.x) / 2), y((a.y + b.y) / 2) - 15, kind === 'load' ? '#875017' : ink);
   }
   const columns = new Set(model.members.filter((member) => member.kind === 'column').flatMap((member) => [member.i, member.j]));
@@ -114,7 +130,7 @@ function drawPlan(ctx: CanvasRenderingContext2D, model: Model, level: number, ki
   for (const node of levelNodes) if (columns.has(node.id) || result.reactions[node.id]) marker(node);
   if (kind === 'reaction' || kind === 'UZ') for (const node of levelNodes) {
     const number = kind === 'reaction' ? result.reactions[node.id]?.[2] : result.disp[indices.get(node.id)!.index * 6 + 2] * 1000;
-    if (number != null && Number.isFinite(number)) tag(fmt(number, 2), x(node.x), y(node.y) + 17, number < 0 ? negative : positive);
+    if (number != null && Number.isFinite(number)) tag(fmt(number * factor(kind === 'reaction' ? 'kN' : 'mm'), 2), x(node.x), y(node.y) + 17, number < 0 ? negative : positive);
   }
 
   const space = new LabelSpace(width, height, 6);
@@ -132,15 +148,17 @@ function drawPlan(ctx: CanvasRenderingContext2D, model: Model, level: number, ki
   }
 }
 
-export default function ReportPlan({ model, result, level, kind, comboFactors }: { model: Model; result: LoadResult; level: number; kind: PlanKind; comboFactors?: Record<string, number> }) {
+export default function ReportPlan({ model, result, level, kind, comboFactors, language = 'th', units = 'kN' }: { model: Model; result: LoadResult; level: number; kind: PlanKind; comboFactors?: Record<string, number>; language?: ReportLanguage; units?: ReportUnits }) {
   const ref = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
     const canvas = ref.current;
     const ctx = canvas?.getContext('2d');
-    if (canvas && ctx) drawPlan(ctx, model, level, kind, result, canvas.width, canvas.height, comboFactors ?? { [result.id]: 1 });
-  }, [model, result, level, kind, comboFactors]);
+    if (canvas && ctx) drawPlan(ctx, model, level, kind, result, canvas.width, canvas.height, comboFactors ?? { [result.id]: 1 }, units);
+  }, [model, result, level, kind, comboFactors, units]);
+  const names = (['kN', 'kN·m', 'mm', 'kN/m', 'kN/m²'] as const).map((dimension) => reportUnit(dimension, units).name);
+  const caption = captions(names[0], names[1], names[2], names[3], names[4])[kind][language === 'th' ? 0 : 1];
   return <figure className="report-plan">
-    <canvas ref={ref} width={1200} height={475} role="img" aria-label={captions[kind]} />
-    <figcaption>{captions[kind]}{(kind === 'M3' || kind === 'V2') && ' · เขียวน้ำเงิน + / ม่วงแดง −'}</figcaption>
+    <canvas ref={ref} width={1200} height={475} role="img" aria-label={caption} />
+    <figcaption>{caption}{(kind === 'M3' || kind === 'V2') && (language === 'th' ? ' · เขียวน้ำเงิน + / ม่วงแดง −' : ' · teal + / magenta −')}</figcaption>
   </figure>;
 }

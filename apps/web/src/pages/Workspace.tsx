@@ -26,6 +26,7 @@ import MenuBar, { type Menu } from '../components/MenuBar';
 import OpDialog, { type DialogKind } from '../components/OpDialog';
 import { AnalysisPanel, BenchPanel, DesignPanel, GroupsPanel, LoadsPanel, MaterialsPanel, ModelPanel, ModulesPanel } from '../components/Panels';
 import Report from '../components/Report';
+import BuildingReport from '../components/BuildingReport';
 import ResultsDock, { type DisplacementAxis, type ResultLayer, type ResultSource } from '../components/ResultsDock';
 import ShellResults, { type ShellComponent } from '../components/ShellResults';
 import ShellWallsForm from '../components/ShellWallsForm';
@@ -188,6 +189,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
   const [dialog, setDialog] = useState<DialogKind | null>(null);
   const [wizard, setWizard] = useState(false);
   const [report, setReport] = useState(false);
+  const [buildingReport, setBuildingReport] = useState(false);
   const [importInfo, setImportInfo] = useState<{ name: string; summary: string; warnings: string[] } | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -289,6 +291,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
     closeForm('modal'); closeForm('spectrum'); setModeIndex(0); setModalPlaying(false); setDeformationPlaying(false);
     setPaneDisplays((state) => state.map((pane) => ({ ...pane, display: 'none', displacement: undefined })) as [PaneDisplay, PaneDisplay]);
     setReport(false);
+    setBuildingReport(false);
   };
   const inspectModel = () => {
     const errors = checkModel(model);
@@ -330,6 +333,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
       setDesignOn(false);
       setPaneDisplays((state) => state.map((pane) => ({ ...pane, display: 'none', displacement: undefined })) as [PaneDisplay, PaneDisplay]);
       setReport(false);
+      setBuildingReport(false);
       if (completedRun?.request !== requestedRun) {
         setRunLog((entries) => [...entries, { elapsed: entries.at(-1)?.elapsed ?? 0, message: 'หยุดรอบเดิมเนื่องจากโมเดลหรือการตั้งค่ารันเปลี่ยนแปลง' }]);
       }
@@ -1039,6 +1043,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
       { label: 'เสนอจัดกลุ่มคานจากผลออกแบบ…', run: proposeBeamGroups, disabled: !ds || selected.length !== 1 || selBeams.length !== 1 },
       { label: 'ผลออกแบบ · ตารางกลุ่มออกแบบ (B1, C1)…', run: startDesign, disabled: !a },
       { label: 'รายการคำนวณ', icon: <FileText size={14} />, run: () => setReport(true), disabled: !ds },
+      { label: 'รายงานอาคาร ไทย/อังกฤษ', icon: <FileText size={14} />, run: () => setBuildingReport(true), disabled: !a },
       { sep: true },
       { label: 'UCC Design · ส่งกลุ่มออกแบบ ชิ้นที่เลือก และฐานรากของจุดรองรับที่เลือก', run: () => sendToDesign() },
       { label: 'ผนังรับน้ำหนักสำเร็จรูป (Precast wall)', run: async () => { if (await storage.save()) location.hash = 'design-precast'; } },
@@ -1624,6 +1629,9 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
         onClose={() => closeForm('engineeringChecks')} source={checkSource} initial="punching" name={model.name} engineer={user.name}
         initialUnits={units === 'tonf' ? 'tf' : units} storageKey={`ucc.engineering.${user.id}.${projectId ?? 'new'}`}
         project={{ draft: engineeringChecks, onChange: canSave ? (next) => setField('engineeringChecks', next) : undefined }} />}
+      {buildingReport && a && currentRun && <BuildingReport model={model} params={params} analysis={a} design={ds} designCode={designCode}
+        activeResult={result} preferredLevel={pz} run={currentRun.startedAt} engineer={user.name} checks={engineeringChecks}
+        units={units === 'tonf' ? 'tf' : units} onClose={() => setBuildingReport(false)} />}
       {report && a && ds && <Report model={model} params={params} a={a} ds={ds} ops={ops} warnings={warnings} engineer={user.name} result={result} level={pz} selected={selected} onClose={() => setReport(false)} />}
       {toast && <div className="toast glass fadein" role="status" style={{ top: 112 }}>{toast}</div>}
     </div>
