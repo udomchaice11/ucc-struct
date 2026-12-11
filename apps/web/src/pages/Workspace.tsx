@@ -18,6 +18,7 @@ import { SeismicFields } from '../components/LoadFields';
 import MassSourceForm from '../components/MassSourceForm';
 import ResponseSpectrumPanel from '../components/ResponseSpectrumPanel';
 import DptChecks from '../components/DptChecks';
+import EngineeringChecks from '../components/EngineeringChecks';
 import PtLayoutForm from '../components/PtLayoutForm';
 import ModelFoundations from '../components/ModelFoundations';
 import MemberLoads, { type AppliedLoadMode } from '../components/MemberLoads';
@@ -57,7 +58,7 @@ import { UNIT_SYS, unitOf, type UnitSys } from '../lib/units';
 
 const WindCfd = lazy(() => import('../components/WindCfd'));
 
-type Form = 'replicate' | 'beamGroups' | 'tables' | 'runCases' | 'snap' | 'diaphragm' | 'foundations' | 'modelCheck' | 'runLog' | 'designCode' | 'massSource' | 'modal' | 'spectrum' | 'spectrumSettings' | 'dptChecks' | 'shellResults' | 'shellWalls' | 'ptLayout' | 'memberLoads' | 'lateral' | 'windCfd' | 'roof' | 'loadDefinitions' | 'memberName' | 'reactions' | 'model' | 'grid' | 'materials' | 'sections' | 'loads' | 'groups' | 'analysis' | 'bench' | 'modules' | 'shortcuts' | 'about' | 'plans' | 'checks' | 'ai' | 'slabs' | 'start' | 'seismicRegulation';
+type Form = 'engineeringChecks' | 'replicate' | 'beamGroups' | 'tables' | 'runCases' | 'snap' | 'diaphragm' | 'foundations' | 'modelCheck' | 'runLog' | 'designCode' | 'massSource' | 'modal' | 'spectrum' | 'spectrumSettings' | 'dptChecks' | 'shellResults' | 'shellWalls' | 'ptLayout' | 'memberLoads' | 'lateral' | 'windCfd' | 'roof' | 'loadDefinitions' | 'memberName' | 'reactions' | 'model' | 'grid' | 'materials' | 'sections' | 'loads' | 'groups' | 'analysis' | 'bench' | 'modules' | 'shortcuts' | 'about' | 'plans' | 'checks' | 'ai' | 'slabs' | 'start' | 'seismicRegulation';
 type Pane = 0 | 1;
 type PaneDisplay = { display: Display; displacement?: DisplacementAxis; choice: { source: ResultSource; id: string } };
 const freshPane = (): PaneDisplay => ({ display: 'none', choice: { source: 'combo', id: 'U2' } });
@@ -270,7 +271,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
   ] : [];
   const secondOrderChoice = secondOrderChoices.find((choice) => choice.v === secondOrderKey);
   const [overlayPane, setOverlayPane] = useState<Pane>(1);
-  type RunRequest = { source: Model; input: Model; dimension: '3D' | 'XY'; solver: LinearSolver; modal?: AnalysisJob['modal']; secondOrder?: AnalysisJob['secondOrder'] };
+  type RunRequest = { startedAt: string; source: Model; input: Model; dimension: '3D' | 'XY'; solver: LinearSolver; modal?: AnalysisJob['modal']; secondOrder?: AnalysisJob['secondOrder'] };
   const [requestedRun, setRequestedRun] = useState<RunRequest | null>(null);
   const [completedRun, setCompletedRun] = useState<{ request: RunRequest; reply: AnalysisReply } | null>(null);
   const [checked, setChecked] = useState<{ model: Model; errors: ModelIssue[] } | null>(null);
@@ -319,7 +320,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
       loads: runCases ? { cases: full.cases, nodalLoads: full.nodalLoads, memberLoads: full.memberLoads, shellLoads: full.shellLoads } : undefined,
     } : undefined;
     const secondOrder = secondOrderChoice ? { source: secondOrderChoice.source, id: secondOrderChoice.id } : undefined;
-    setRequestedRun({ source: full, input: runModel, dimension: runDim, solver: linearSolver, modal, secondOrder });
+    setRequestedRun({ startedAt: new Date().toISOString(), source: full, input: runModel, dimension: runDim, solver: linearSolver, modal, secondOrder });
   };
   useEffect(() => {
     if (requestedRun && !currentRun) {
@@ -399,7 +400,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
   const hasShell = !!model.shells?.length;
   const designReady = !hasShell && !!a && model.combos.some((item) => item.kind === 'strength') && model.combos.every((item) => !!a.combos[item.id]);
   const startDesign = () => {
-    if (hasShell) { setToast('รุ่นนี้ใช้ Shell สำหรับวิเคราะห์ · เกณฑ์ออกแบบ Shell อยู่ในเฟส 3'); return; }
+    if (hasShell) { setToast('ใช้ Design → ตรวจแรงเฉือนทะลุและมาตรฐาน สำหรับพื้น Shell'); return; }
     if (!a) { setToast('กด Run และรอผลวิเคราะห์ของโมเดลปัจจุบันก่อนออกแบบ'); return; }
     if (!model.combos.some((item) => item.kind === 'strength')) { setToast('กำหนด Load Combination ประเภทกำลัง แล้วตรวจและรันวิเคราะห์ใหม่'); return; }
     if (!designReady) { openForm('runCases'); setToast('เลือกกรณีโหลดให้ครบทุกชุดรวม แล้วรันวิเคราะห์ก่อนออกแบบ'); return; }
@@ -747,6 +748,9 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
     location.hash = 'design';
   };
   const selMembers = full.members.filter((m) => selected.includes(m.id));
+  const checkSource = useMemo(() => a && currentRun?.dimension === '3D' && hasShell && selected.length === 1
+    && model.members.some((m) => m.id === selected[0] && m.kind === 'column')
+    ? { model, analysis: a, memberId: selected[0], run: currentRun.startedAt } : undefined, [a, currentRun, hasShell, model, selected]);
   const selBeams = selMembers.filter((m) => m.kind !== 'column');
   const firstSec = selMembers[0] ? full.sections.find((s) => s.id === selMembers[0].section)?.shape : undefined;
   const xy = runDim === 'XY';
@@ -1027,6 +1031,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
     ] },
     { label: 'Design', items: [
       { label: 'เลือกมาตรฐานออกแบบ…', run: () => { closeForm('runLog'); openForm('designCode'); } },
+      { label: 'ตรวจแรงเฉือนทะลุและมาตรฐาน…', run: () => { closeForm('runLog'); openForm('engineeringChecks'); } },
       { label: 'ตรวจ Drift และเสถียรภาพตาม มยผ.…', run: () => { closeForm('runLog'); openForm('dptChecks'); }, disabled: !a },
       { label: 'รันออกแบบ (Start Design)', icon: <Ruler size={14} />, run: () => { closeForm('runLog'); openForm('designCode'); }, checked: designOn, disabled: !a },
       { label: 'ปิดผลออกแบบ', run: () => setDesignOn(false), disabled: !designOn },
@@ -1614,6 +1619,9 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
         if (!await replaceModel(p)) return;
         setToast('สร้างโมเดลแล้ว · ตรวจโมเดลก่อน Run');
       }} />}
+      {forms.includes('engineeringChecks') && <EngineeringChecks key={checkSource ? `${checkSource.memberId}/${checkSource.run}` : 'manual'}
+        onClose={() => closeForm('engineeringChecks')} source={checkSource} initial="punching" name={model.name} engineer={user.name}
+        initialUnits={units === 'tonf' ? 'tf' : units} storageKey={`ucc.engineering.${user.id}.${projectId ?? 'new'}`} />}
       {report && a && ds && <Report model={model} params={params} a={a} ds={ds} ops={ops} warnings={warnings} engineer={user.name} result={result} level={pz} selected={selected} onClose={() => setReport(false)} />}
       {toast && <div className="toast glass fadein" role="status" style={{ top: 112 }}>{toast}</div>}
     </div>

@@ -1,0 +1,22 @@
+.eng-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+.eng-tabs .btn[aria-pressed="true"] { border-color: var(--accent); font-weight: 700; }
+.eng-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(155px, 1fr)); gap: 9px; margin: 8px 0 12px; }
+.eng-fields input, .eng-fields select { min-width: 0; width: 100%; }
+.eng-scope { color: var(--mute); margin: 8px 0 12px; }
+.eng-check { display: flex; align-items: center; gap: 6px; padding: 5px 0; }
+.eng-status { font-weight: 700; margin: 12px 0 6px; }
+.eng-table-scroll { overflow-x: auto; }
+.eng-result th, .eng-result td { vertical-align: top; white-space: normal; }
+.eng-result :is(td, th):last-child { white-space: nowrap; text-align: right; }
+.eng-equation { font-family: var(--mono); font-size: 0.9em; color: inherit; }
+.eng-input-list div { display: flex; gap: 8px; margin: 4px 0; }
+.eng-input-list dd { margin: 0; }
+.eng-report-fields { margin-top: 14px; }
+.eng-printbar { position: sticky; top: 0; display: flex; justify-content: flex-end; gap: 8px; padding: 8px 16px; background: var(--panel-solid); }
+@media print {
+  :root:has(body > .eng-print), body:has(> .eng-print) { height: auto; overflow: visible; }
+  body:has(> .eng-print) > #root { display: none; }
+  body > .eng-print { position: static; }
+  .eng-print > .page:last-child { page-break-after: auto; }
+  .eng-print tr { break-inside: avoid; }
+}

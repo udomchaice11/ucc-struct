@@ -14,6 +14,7 @@ import { BeamElevation, BeamSection, ColumnSection, FootingPlan, PMChart } from 
 import { BeamCalc, ColumnCalc, FootingCalc } from '../components/Report';
 import { MatPlan, PileCapPlan } from '../components/FoundationViews';
 import { fmt, ratioText } from '../lib/format';
+import EngineeringChecks from '../components/EngineeringChecks';
 
 type Kind = 'beam' | 'column' | 'slab' | 'footing' | 'pilecap' | 'mat' | 'stair' | 'wall';
 interface ColIn { b: number; h: number; fc: number; fy: number; fys: number; Pu: number; Mu3: number; Mu2: number; Vu: number; nonsway?: NonswayColumnLengths }
@@ -378,6 +379,7 @@ export default function DesignModule({ onBack, start }: { onBack: () => void; st
   const [table, setTable] = useState<'beam' | 'column' | null>(null);
   const [panel, setPanel] = useState<string | null>(null);
   const [report, setReport] = useState(false);
+  const [standards, setStandards] = useState(false);
 
   useEffect(() => { try { localStorage.setItem(LS, JSON.stringify(members)); } catch { /* storage unavailable */ } }, [members]);
   useEffect(() => {
@@ -436,6 +438,7 @@ export default function DesignModule({ onBack, start }: { onBack: () => void; st
           <RibbonBtn icon={<FileText size={22} />} label="Column Table" pressed={table === 'column'} onClick={() => setTable(table === 'column' ? null : 'column')} />
         </div><span>Table</span></div>
         <div className="toolgroup"><div style={{ display: 'flex', gap: 2 }}>
+          <RibbonBtn icon={<FileText size={22} />} label="Code Checks" onClick={() => setStandards(true)} />
           <RibbonBtn icon={<Printer size={22} />} label="Report" onClick={() => setReport(true)} />
         </div><span>รายการคำนวณ</span></div>
       </div>
@@ -529,6 +532,7 @@ export default function DesignModule({ onBack, start }: { onBack: () => void; st
           })()}
         </main>
       </div>
+      {standards && <EngineeringChecks onClose={() => setStandards(false)} initial="punching" name="UCC Design" storageKey="ucc.engineering.design" />}
       {report && (
         <div className="report-back" role="dialog" aria-label="รายการคำนวณ">
           <div className="no-print" style={{ position: 'sticky', top: 0, zIndex: 2, display: 'flex', gap: 10, alignItems: 'center', padding: '10px 16px', background: 'var(--panel-solid)', borderBottom: '1px solid var(--line)' }}>

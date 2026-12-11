@@ -32,3 +32,7 @@ export { SparseLdl, type LinearSolver } from './linearSystem';
 export { wasmAmdOrdering, wasmSparseKernel } from './wasmSparse';
 export { designPileCap, designMat, pileLayout, defaultPileCap, defaultMat, type PileCapInput, type PileCapResult, type MatInput, type MatResult, type MatColumn } from './foundations';
 export { crossCheck, equilibriumChecks, memberHandCheck, tributaryChecks, appliedTotals, type CheckRow } from './crosscheck';
+export { checkPunching, checkPtService, type PunchingInput, type PtServiceInput, type PunchingDemand } from './punching';
+export { checkSteelI, type SteelIInput } from './steelDesign';
+export { checkBeamSeismic, checkColumnJoint, checkColumnHoops, type BeamSeismicInput, type ColumnJointInput, type ColumnHoopInput } from './seismicDetail';
+export { modelPunching } from './modelPunching';
