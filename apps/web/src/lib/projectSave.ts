@@ -1,12 +1,14 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { BuildingParams, ConcreteDesignCode, Model, Op } from '@udomstr/solver';
-import { api } from '../api';
+import { api, type Project } from '../api';
+import type { EngineeringDraft } from '../components/EngineeringChecks';
 
 export interface ProjectDraft {
   params: BuildingParams;
   ops: Op[];
   imported: Model | null;
   designCode: ConcreteDesignCode;
+  engineeringChecks?: EngineeringDraft;
 }
 
 const SAVE_DELAY = 650;
@@ -43,7 +45,8 @@ export function useProjectAutosave(target: SaveTarget, draft: ProjectDraft, enab
         const p = await api.saveProject({
           id: item.id, requestId: creating ? item.requestId : undefined,
           name: snapshot.imported?.name ?? snapshot.params.name, mode: 'building',
-          params: { ...snapshot.params, designCode: snapshot.designCode }, ops: snapshot.ops, model: snapshot.imported ?? undefined,
+          params: { ...snapshot.params, designCode: snapshot.designCode, engineeringChecks: snapshot.engineeringChecks } satisfies Project['params'],
+          ops: snapshot.ops, model: snapshot.imported ?? undefined,
         });
         item.id = p.id;
         item.updatedAt = p.updatedAt;

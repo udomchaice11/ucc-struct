@@ -1,15 +1,15 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import { Printer, X } from 'lucide-react';
 import { createPortal } from 'react-dom';
-import { checkBeamSeismic, checkColumnHoops, checkColumnJoint, checkPtService, checkPunching, checkSteelI, modelPunching,
-  type AnalysisResult, type BeamSeismicInput, type ColumnHoopInput, type ColumnJointInput, type Model, type PtServiceInput, type PunchingInput, type SteelIInput } from '@udomstr/solver';
+import { checkBeamSeismic, checkColumnHoops, checkColumnJoint, checkColumnSeismicShear, checkPtService, checkPunching, checkSteelI, modelPunching,
+  type AnalysisResult, type BeamSeismicInput, type ColumnHoopInput, type ColumnJointInput, type ColumnSeismicShearInput, type Model, type PtServiceInput, type PunchingInput, type SteelIInput } from '@udomstr/solver';
 import FloatWin from './FloatWin';
 import { SelectField } from './Fields';
 import './EngineeringChecks.css';
 
 type Lang = 'th' | 'en';
 type Units = 'kN' | 'tf' | 'kgf';
-type Kind = 'punching' | 'pt' | 'steel' | 'beam' | 'joint' | 'hoops';
+type Kind = 'punching' | 'pt' | 'steel' | 'beam' | 'joint' | 'hoops' | 'columnShear';
 type Dimension = 'mm' | 'm' | 'mm²' | 'mm³' | 'mm⁴' | 'mm⁶' | 'MPa' | 'kN' | 'kN·m' | '';
 type Text = readonly [string, string];
 type Field<T> = readonly [keyof T & string, Text, Dimension];
@@ -17,11 +17,11 @@ type Row = { label: Text | string; equation: string; substitution: string; resul
 const tr = (t: Text, lang: Lang) => t[lang === 'th' ? 0 : 1];
 const kinds: Record<Kind, Text> = {
   punching: ['แรงเฉือนทะลุ', 'Punching shear'], pt: ['พื้น PT ช่วงใช้งาน', 'PT service'], steel: ['โครงเหล็ก', 'Steel frame'],
-  beam: ['เฉือนและปลอกคาน', 'Beam shear and hoops'], joint: ['เสาแข็ง–คานอ่อน', 'Strong column–weak beam'], hoops: ['ปลอกเสา', 'Column hoops'],
+  beam: ['เฉือนและปลอกคาน', 'Beam shear and hoops'], joint: ['เสาแข็ง–คานอ่อน', 'Strong column–weak beam'], hoops: ['ปลอกเสา', 'Column hoops'], columnShear: ['แรงเฉือนเสา SMF', 'SMF column shear'],
 };
 const codes: Record<Kind, string> = {
   punching: 'ACI 318-19 §§8.4.4, 22.6', pt: 'ACI 318-19 §§8.3.4, 24.5.2', steel: 'AISC 360-22 §§B4, D2, E3/E4, F2/F6, G2, H1',
-  beam: 'มยผ. / DPT 1301/1302-61 §§5.2.7–5.2.8', joint: 'มยผ. / DPT 1301/1302-61 §5.2.9.2', hoops: 'มยผ. / DPT 1301/1302-61 §§5.2.7.4, 5.2.9.4',
+  beam: 'มยผ. / DPT 1301/1302-61 §§5.2.7–5.2.8', joint: 'มยผ. / DPT 1301/1302-61 §5.2.9.2', hoops: 'มยผ. / DPT 1301/1302-61 §§5.2.7.4, 5.2.9.4', columnShear: 'มยผ. / DPT 1301/1302-61 §5.2.9.5',
 };
 const scopes: Record<Kind, Text> = {
   punching: ['เสาสี่เหลี่ยมคอนกรีตน้ำหนักปกติ พิจารณาแรงและโมเมนต์ที่กระทำร่วมกัน เสาริมหรือมุมให้ขอบพื้นชิดหน้าเสาด้าน −X หรือ −X และ −Y ตามลำดับ ใช้กำลังคอนกรีตล้วนและต้องมีเหล็กถ่ายโมเมนต์โดยการดัดตามสัดส่วน γf',
@@ -34,6 +34,8 @@ const scopes: Record<Kind, Text> = {
     'Check a single direction and concurrent load combination. Enter positive magnitudes for both flexural senses at each joint face. Use Mpr with 1.25 fy for SMF and Mn for IMF. Supply φVn from the section check with the applicable Vc provision.'],
   joint: ['ตรวจจุดต่อโครงคอนกรีตเหนียวพิเศษทีละแกน ใช้กำลังเสาร่วมกับ Pu ที่ทำให้กำลังต่ำสุด และรวมเหล็กพื้นในปีกคานเมื่อทำงานรับแรงดึง',
     'Special RC moment frame, one joint direction at a time. Use column nominal strengths at the adverse concurrent axial force and include effective tension slab reinforcement in beam strengths.'],
+  columnShear: ['ตรวจเสาของโครงข้อแข็งเหนียวพิเศษทีละแกน ป้อนกำลัง Mpr ที่ใช้ 1.25fy พร้อม Pu ของชุดโหลดเดียวกัน ระบุ φVn และ φVs จากหน้าตัดที่จัดเหล็กไว้',
+    'Special RC moment-frame column, one axis at a time. Supply Mpr based on 1.25fy and concurrent axial load, along with the detailed section’s φVn and φVs.'],
   hoops: ['ตรวจระยะปลอกเดี่ยวสำหรับ IMF และระยะปลอกโอบรัดสำหรับ SMF ที่ปลายเสาทั่วไป ตรวจพื้นที่เหล็กปลอก การฝัง และกรณีเสารับกำแพงไม่ต่อเนื่องแยกต่างหาก',
     'Checks spacing of single ties in IMF and confining hoops in SMF at typical column ends. Check transverse steel area, anchorage and columns supporting discontinuous stiff elements separately.'],
 };
@@ -91,6 +93,18 @@ const beamFields: Field<typeof beamDefaults>[] = [
 const jointFields: Field<ColumnJointInput>[] = [
   ['columnAbove', ['Mnc เสาบน', 'Column Mnc above'], 'kN·m'], ['columnBelow', ['Mnc เสาล่าง', 'Column Mnc below'], 'kN·m'],
   ['beamPositive', ['ΣMnb ทิศแรก', 'ΣMnb in first sense'], 'kN·m'], ['beamNegative', ['ΣMnb ทิศกลับ', 'ΣMnb in reverse sense'], 'kN·m'],
+];
+const columnShearDefaults: ColumnSeismicShearInput = { clearHeight: 3, topPositive: 230, topNegative: 235, bottomPositive: 245, bottomNegative: 230,
+  analysisShear: 120, axialCompression: 250, area: 220000, fc: 28, phiVn: 270, phiVs: 180 };
+const columnShearFields: Field<ColumnSeismicShearInput>[] = [
+  ['clearHeight', ['ความสูงช่วงใส', 'Column clear height'], 'm'],
+  ['topPositive', ['Mpr บวกปลายบน', 'Positive top Mpr'], 'kN·m'], ['topNegative', ['Mpr ลบปลายบน', 'Negative top Mpr'], 'kN·m'],
+  ['bottomPositive', ['Mpr บวกปลายล่าง', 'Positive bottom Mpr'], 'kN·m'], ['bottomNegative', ['Mpr ลบปลายล่าง', 'Negative bottom Mpr'], 'kN·m'],
+  ['analysisShear', ['แรงเฉือนปรับค่าจากโมเดล', 'Factored analysis shear'], 'kN'],
+  ['axialCompression', ['Pu พร้อมแผ่นดินไหว (+ อัด)', 'Concurrent axial Pu (+ compression)'], 'kN'],
+  ['area', ['พื้นที่หน้าตัด Ag', 'Gross area Ag'], 'mm²'], ['fc', ['กำลังคอนกรีต f′c', 'Concrete f′c'], 'MPa'],
+  ['phiVn', ['กำลังเฉือนรวม φVn', 'Design shear strength φVn'], 'kN'],
+  ['phiVs', ['กำลังเฉือนของปลอก φVs', 'Transverse steel shear strength φVs'], 'kN'],
 ];
 const hoopFields: Field<typeof hoopsDefaults>[] = [
   ['clearHeight', ['ความสูงช่วงใส', 'Column clear height'], 'mm'], ['width', ['ความกว้างเสา', 'Column width'], 'mm'], ['depth', ['ความลึกเสา', 'Column depth'], 'mm'],
@@ -159,32 +173,50 @@ function punchingRows(value: NonNullable<ReturnType<typeof checkPunching>>, u: U
 
 interface ModelSource { model: Model; analysis: AnalysisResult; memberId: string; run: string }
 const options = { imf: 'IMF · Intermediate', smf: 'SMF · Special' };
-export default function EngineeringChecks({ onClose, source, initial, name, engineer = '', initialUnits = 'kN', storageKey }: {
+const defaultValues = {
+  punch: punchDefaults, drop: dropDefaults, pt: ptDefaults, steel: steelDefaults, beam: beamDefaults, joint: jointDefaults, hoops: hoopsDefaults, columnShear: columnShearDefaults,
+  location: 'interior' as PunchingInput['location'], includeDrop: false, method: 'LRFD' as SteelIInput['method'], system: 'smf' as BeamSeismicInput['system'],
+};
+type CheckMeta = { revision: string; author: string; license: string; combination: string; tag: string };
+export interface EngineeringDraft { values: typeof defaultValues; meta: CheckMeta }
+export default function EngineeringChecks({ onClose, source, initial, name, engineer = '', initialUnits = 'kN', storageKey, project }: {
   onClose: () => void; source?: ModelSource; initial: Kind; name: string; engineer?: string; initialUnits?: Units; storageKey: string;
+  project?: { draft?: EngineeringDraft; onChange?: (next: EngineeringDraft) => void };
 }) {
   const [kind, setKind] = useState(initial);
   const [lang, setLang] = useState<Lang>('th');
   const [units, setUnits] = useState(initialUnits);
   const [print, setPrint] = useState(false);
-  const [revision, setRevision] = useState(() => stored(storageKey + '.meta', { revision: 'A' }).revision);
-  const [author, setAuthor] = useState(() => stored(storageKey + '.meta', { author: engineer }).author);
-  const [license, setLicense] = useState(() => stored(storageKey + '.meta', { license: '' }).license);
-  const [combination, setCombination] = useState(() => stored(storageKey + '.meta', { combination: '' }).combination);
-  const [tag, setTag] = useState(() => stored(storageKey + '.meta', { tag: '' }).tag);
-  const [values, setValues] = useState(() => stored(storageKey, {
-    punch: punchDefaults, drop: dropDefaults, pt: ptDefaults, steel: steelDefaults, beam: beamDefaults, joint: jointDefaults, hoops: hoopsDefaults,
-    location: 'interior' as PunchingInput['location'], includeDrop: false, method: 'LRFD' as SteelIInput['method'], system: 'smf' as BeamSeismicInput['system'],
+  const emptyMeta = { revision: 'A', author: engineer, license: '', combination: '', tag: '' };
+  const [localDraft, setLocalDraft] = useState<EngineeringDraft>(() => ({
+    values: project ? defaultValues : stored(storageKey, defaultValues),
+    meta: project ? emptyMeta : stored(storageKey + '.meta', emptyMeta),
   }));
-  const change = <K extends keyof typeof values,>(key: K, value: typeof values[K]) => setValues((v) => ({ ...v, [key]: value }));
+  const currentDraft = project ? project.draft ?? localDraft : localDraft;
+  const values = { ...defaultValues, ...currentDraft.values };
+  const { meta } = currentDraft;
+  const { revision, author, license, combination, tag } = meta;
+  const save = (next: EngineeringDraft) => {
+    if (project) project.onChange?.(next);
+    else {
+      setLocalDraft(next);
+      try {
+        localStorage.setItem(storageKey, JSON.stringify(next.values));
+        localStorage.setItem(storageKey + '.meta', JSON.stringify(next.meta));
+      } catch { /* storage unavailable */ }
+    }
+  };
+  const editMeta = (key: keyof CheckMeta, value: string) => save({ ...currentDraft, meta: { ...meta, [key]: value } });
+  const change = <K extends keyof typeof values,>(key: K, value: typeof values[K]) => save({ ...currentDraft, values: { ...values, [key]: value } });
   const [fromModel, setFromModel] = useState(Boolean(source));
-  useEffect(() => { try { localStorage.setItem(storageKey, JSON.stringify(values)); } catch { /* storage unavailable */ } }, [storageKey, values]);
-  useEffect(() => { try { localStorage.setItem(storageKey + '.meta', JSON.stringify({ revision, author, license, combination, tag })); } catch { /* storage unavailable */ } },
-    [storageKey, revision, author, license, combination, tag]);
   const text = (th: string, en: string) => tr([th, en], lang);
   const calc = useMemo(() => fromModel && source ? modelPunching(source.model, source.analysis, source.memberId, values.punch.depth) : undefined,
     [fromModel, source, values.punch.depth]);
   const modelMode = kind === 'punching' && fromModel;
-  const sourceId = modelMode && calc ? calc.combo : combination;
+  const runningCombo = modelMode && calc ? source?.model.combos.find((c) => c.id === calc.combo) : undefined;
+  const sourceId = runningCombo ? `${runningCombo.id} · ${runningCombo.name}` : combination;
+  const unitBasis = text('สมการใช้หน่วยฐาน MPa, mm หรือ m และ kN ตัวเลขในตารางแสดงตามชุดหน่วยที่เลือก',
+    'Equations use MPa, mm or m, and kN as base units. Table values use the selected display units.');
   const sourceLabel = modelMode && calc ? `${text('รอบวิเคราะห์', 'Analysis run')} ${source?.run} · ${calc.joint} · ${source?.memberId}`
     : text('ข้อมูลป้อนโดยผู้ใช้', 'User-entered inputs');
   const q = (n: number, d: Dimension) => shown(n, d, units);
@@ -199,6 +231,8 @@ export default function EngineeringChecks({ onClose, source, initial, name, engi
       result.inputs = listInputs(punchFields, { ...input, ...input.demand }, lang, units);
       result.inputs.push([text('ตำแหน่งเสา', 'Support location'), ({ interior: text('กลาง', 'Interior'), edge: text('ริม', 'Edge'), corner: text('มุม', 'Corner') })[input.location]]);
       if (input.drop) result.inputs.push(...listInputs(dropFields, d, lang, units));
+      if (runningCombo) result.inputs.push([text('ตัวคูณชุดโหลดที่ควบคุม', 'Governing combination factors'),
+        Object.entries(runningCombo.factors).map(([id, factor]) => `${id} × ${F(factor)}`).join(' · ')]);
       if (calc) result.inputs.push([text('แรงจากเสาก่อนหักโหลดในรอบวิกฤต', 'Column force before deducting load inside the perimeter'), q(calc.fromColumns.shear, 'kN')]);
       return r ? { ...result, rows: punchingRows(r, units) } : { ...result, message: invalid };
     }
@@ -260,6 +294,19 @@ export default function EngineeringChecks({ onClose, source, initial, name, engi
       return r ? { ...result, rows: [resultRow(['ผลรวมโมเมนต์ระบุ', 'Nominal flexural strengths'], 'ΣMnc ≥ (6/5)·max(ΣMnb,+, ΣMnb,−)',
         `ΣMnb = ${q(r.beams, 'kN·m')}, 6/5 × ${q(r.beams, 'kN·m')}`, q(r.columns, 'kN·m'), q(r.required, 'kN·m'), r.ratio)] } : { ...result, message: invalid };
     }
+    if (kind === 'columnShear') {
+      const i = values.columnShear, r = checkColumnSeismicShear(i);
+      result.inputs = listInputs(columnShearFields, i, lang, units);
+      if (!r) return { ...result, message: invalid };
+      return { ...result, rows: [
+        resultRow(['แรงเฉือนออกแบบ', 'Design shear'], 'Ve = max(ΣMpr,1 / Ln, ΣMpr,2 / Ln, |Vu|)',
+          `Vpr,1 = ${q(r.sway1, 'kN')}, Vpr,2 = ${q(r.sway2, 'kN')}, |Vu| = ${q(Math.abs(i.analysisShear), 'kN')}`,
+          q(r.shear, 'kN'), q(r.designStrength, 'kN'), r.ratio),
+        resultRow(['ตัดกำลังเฉือนคอนกรีต', 'Omit concrete shear resistance'], 'Vc = 0 if Vpr ≥ Ve/2 and Pu < Ag·f′c/20',
+          `Vpr = ${q(r.seismicShear, 'kN')}, Ve/2 = ${q(r.shear / 2, 'kN')}; Pu = ${q(i.axialCompression, 'kN')}`,
+          r.omitConcrete ? 'φVs' : 'φVn', `Ag·f′c/20 = ${q(r.axialLimit, 'kN')}`),
+      ] };
+    }
     const i = values.hoops, r = checkColumnHoops({ ...i, system: values.system });
     result.inputs = [[text('ระดับความเหนียว', 'Ductility'), options[values.system]], ...listInputs(hoopFields, i, lang, units)];
     if (!r) return { ...result, message: invalid };
@@ -286,7 +333,7 @@ export default function EngineeringChecks({ onClose, source, initial, name, engi
     </tr></thead><tbody>{review.rows.map((r, i) => <tr key={i}><td>{rowTitle(r.label)}<div className="eng-equation">{r.equation}</div></td>
       <td>{r.substitution}</td><td>{r.result}</td><td>{r.limit}</td><td className={r.ratio === undefined ? '' : r.ratio <= 1 ? 'pass' : 'fail'}>{r.ratio === undefined ? '—' : F(r.ratio)}</td></tr>)}</tbody></table>;
   const resultSummary = review.message ? tr(review.message, lang) : `${ratio <= 1 ? text('ผ่านรายการตรวจ', 'Checks satisfied') : text('มีรายการไม่ผ่าน', 'Checks exceeded')} · D/C ${F(ratio)}`;
-  const fields = (input: ReactNode) => <div className="eng-fields">{input}</div>;
+  const fields = (input: ReactNode) => <fieldset className="eng-fields" disabled={!!project && !project.onChange}>{input}</fieldset>;
   const edit = (label: string, value: string, set: (s: string) => void) => <label className="field">{label}<input className="input" value={value} onChange={(e) => set(e.target.value)} /></label>;
 
   if (print) return createPortal(<div className="report-back eng-print" role="dialog" aria-label={text('รายการคำนวณ', 'Calculation report')}>
@@ -304,7 +351,7 @@ export default function EngineeringChecks({ onClose, source, initial, name, engi
       </tbody></table>
       <h2>{text('สารบัญ', 'Contents')}</h2><ol><li>{text('ข้อมูลและขอบเขต', 'Inputs and scope')} · 2</li><li>{text('สมการและผลตรวจ', 'Equations and results')} · 3</li></ol>
     </section>
-    <section className="page"><h2>{text('ข้อมูลและขอบเขต', 'Inputs and scope')}</h2><p>{tr(scopes[kind], lang)}</p>
+    <section className="page"><h2>{text('ข้อมูลและขอบเขต', 'Inputs and scope')}</h2><p>{tr(scopes[kind], lang)}</p><p>{unitBasis}</p>
       <table><tbody>{review.inputs.map(([label, value], idx) => <tr key={idx}><th>{label}</th><td>{value}</td></tr>)}</tbody></table>
     </section>
     <section className="page"><h2>{text('สมการและผลตรวจ', 'Equations and results')}</h2>
@@ -317,20 +364,20 @@ export default function EngineeringChecks({ onClose, source, initial, name, engi
     <div className="eng-tabs" aria-label={text('ประเภทการตรวจ', 'Check type')}>
       {(Object.keys(kinds) as Kind[]).map((k) => <button type="button" key={k} className="btn" onClick={() => setKind(k)} aria-pressed={kind === k}>{tr(kinds[k], lang)}</button>)}
     </div>
-    {fields(<>
+    {<div className="eng-fields">
       <SelectField label={text('ภาษา / Language', 'Language / ภาษา')} value={lang} options={[{ v: 'th', l: 'ไทย' }, { v: 'en', l: 'English' }]} onChange={setLang} />
       <SelectField label={text('หน่วย', 'Units')} value={units} options={[{ v: 'kN', l: 'kN–m' }, { v: 'tf', l: 'tf–m' }, { v: 'kgf', l: 'kgf–cm' }]} onChange={setUnits} />
-    </>)}
+    </div>}
     <p className="eng-scope">{tr(scopes[kind], lang)}</p>
     {kind === 'punching' && <>
       {source && <label className="eng-check"><input type="checkbox" checked={fromModel} onChange={(e) => setFromModel(e.target.checked)} />{text('ดึงผลชุดกำลังจาก Shell ที่หัวเสาที่เลือก', 'Use shell strength combinations at the selected column top')}</label>}
       {modelMode ? fields(numericFields(punchFields.filter(([k]) => k === 'depth'), values.punch, (v) => change('punch', v), lang, units))
         : <>
-          <SelectField label={text('ตำแหน่งเสา', 'Support location')} value={values.location} options={[
+          <SelectField label={text('ตำแหน่งเสา', 'Support location')} value={values.location} disabled={!!project && !project.onChange} options={[
             { v: 'interior', l: text('เสากลาง', 'Interior') }, { v: 'edge', l: text('เสาริม', 'Edge') }, { v: 'corner', l: text('เสามุม', 'Corner') }]}
           onChange={(v) => change('location', v)} />
           {fields(numericFields(punchFields, values.punch, (v) => change('punch', v), lang, units))}
-          {values.location === 'interior' && <label className="eng-check"><input type="checkbox" checked={values.includeDrop} onChange={(e) => change('includeDrop', e.target.checked)} />
+          {values.location === 'interior' && <label className="eng-check"><input type="checkbox" checked={values.includeDrop} disabled={!!project && !project.onChange} onChange={(e) => change('includeDrop', e.target.checked)} />
             {text('ตรวจรอบนอก Drop Panel', 'Check outer drop panel perimeter')}</label>}
           {values.location === 'interior' && values.includeDrop && fields(numericFields(dropFields, values.drop, (v) => change('drop', v), lang, units))}
         </>}
@@ -340,19 +387,20 @@ export default function EngineeringChecks({ onClose, source, initial, name, engi
       <SelectField label={text('วิธีออกแบบ', 'Design method')} value={values.method} options={[{ v: 'LRFD', l: 'LRFD' }, { v: 'ASD', l: 'ASD' }]} onChange={(v) => change('method', v)} />
       {numericFields(steelFields, values.steel, (v) => change('steel', v), lang, units)}
     </>)}
-    {(kind === 'beam' || kind === 'hoops') && <SelectField label={text('ระดับความเหนียว', 'Ductility')} value={values.system}
+    {(kind === 'beam' || kind === 'hoops') && <SelectField label={text('ระดับความเหนียว', 'Ductility')} value={values.system} disabled={!!project && !project.onChange}
       options={[{ v: 'imf', l: options.imf }, { v: 'smf', l: options.smf }]} onChange={(v) => change('system', v)} />}
     {kind === 'beam' && fields(numericFields(beamFields, values.beam, (v) => change('beam', v), lang, units))}
     {kind === 'joint' && fields(numericFields(jointFields, values.joint, (v) => change('joint', v), lang, units))}
+    {kind === 'columnShear' && fields(numericFields(columnShearFields, values.columnShear, (v) => change('columnShear', v), lang, units))}
     {kind === 'hoops' && fields(numericFields(hoopFields, values.hoops, (v) => change('hoops', v), lang, units))}
     {modelMode && calc && <details><summary>{text('ข้อมูลจากโมเดล', 'Model inputs')} · {sourceId}</summary><dl className="eng-input-list">
       {review.inputs.map(([label, value], i) => <div key={i}><dt>{label}</dt><dd>{value}</dd></div>)}</dl></details>}
     <div role="status" className={review.message ? 'eng-status warn' : ratio <= 1 ? 'eng-status ok' : 'eng-status bad'}>{resultSummary}</div>
     {!!review.rows.length && <div className="eng-table-scroll">{renderRows()}</div>}
     <details className="eng-report-fields"><summary>{text('ข้อมูลหน้าปกรายงาน', 'Report cover information')}</summary>
-      {fields(<>{edit('Revision', revision, setRevision)}{edit(text('ชื่อและตำแหน่งชิ้นส่วน', 'Object and location'), tag, setTag)}
-        {!modelMode && edit(text('ชุดโหลดอ้างอิง', 'Reference load combination'), combination, setCombination)}
-        {edit(text('ชื่อวิศวกร', 'Engineer name'), author, setAuthor)}{edit(text('เลขใบอนุญาต', 'License No.'), license, setLicense)}</>)}
+      {fields(<>{edit('Revision', revision, (v) => editMeta('revision', v))}{edit(text('ชื่อและตำแหน่งชิ้นส่วน', 'Object and location'), tag, (v) => editMeta('tag', v))}
+        {!modelMode && edit(text('ชุดโหลดอ้างอิง', 'Reference load combination'), combination, (v) => editMeta('combination', v))}
+        {edit(text('ชื่อวิศวกร', 'Engineer name'), author, (v) => editMeta('author', v))}{edit(text('เลขใบอนุญาต', 'License No.'), license, (v) => editMeta('license', v))}</>)}
     </details>
   </FloatWin>;
 }

@@ -93,3 +93,37 @@ export function checkColumnHoops(i: ColumnHoopInput) {
     midLimit ? midSpacing / midLimit : 0, smf ? crossSpacing / 350 : 0, sectionRatio);
   return { limit, midLimit, lengthRequired, sectionRatio, ratio };
 }
+
+export interface ColumnSeismicShearInput {
+  /** Clear distance between joint faces in metres. */
+  clearHeight: number;
+  /** Probable capacities at the concurrent Pu; positive magnitudes, kN·m. */
+  topPositive: number;
+  topNegative: number;
+  bottomPositive: number;
+  bottomNegative: number;
+  /** Biaxial action is checked per frame direction. Inputs are kN. */
+  analysisShear: number;
+  axialCompression: number;
+  area: number;
+  fc: number;
+  /** Shear resistance with and without concrete contribution, kN. */
+  phiVn: number;
+  phiVs: number;
+}
+
+/** Capacity shear of a special RC moment-frame column, DPT §§5.2.9.5.1–5.2.9.5.3. */
+export function checkColumnSeismicShear(i: ColumnSeismicShearInput) {
+  const { clearHeight, topPositive, topNegative, bottomPositive, bottomNegative, analysisShear, axialCompression, area, fc, phiVn, phiVs } = i;
+  if (!Object.values(i).every(Number.isFinite) || Math.min(clearHeight, area, fc, phiVn) <= 0
+    || Math.min(topPositive, topNegative, bottomPositive, bottomNegative, phiVs) < 0 || phiVn < phiVs) return undefined;
+  const sway1 = (topPositive + bottomNegative) / clearHeight;
+  const sway2 = (topNegative + bottomPositive) / clearHeight;
+  const seismicShear = Math.max(sway1, sway2);
+  const shear = Math.max(seismicShear, Math.abs(analysisShear));
+  const axialLimit = area * fc / 20000;
+  const omitConcrete = seismicShear >= shear / 2 && axialCompression < axialLimit;
+  const designStrength = omitConcrete ? phiVs : phiVn;
+  return { sway1, sway2, seismicShear, shear, axialLimit, omitConcrete, designStrength,
+    ratio: designStrength > 0 ? shear / designStrength : Number.POSITIVE_INFINITY };
+}

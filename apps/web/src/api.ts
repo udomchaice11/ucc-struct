@@ -1,3 +1,4 @@
+import type { EngineeringDraft } from './components/EngineeringChecks';
 import type { BuildingParams, Model, Op } from '@udomstr/solver';
 
 export type Role = 'owner' | 'engineer' | 'reviewer';
@@ -32,7 +33,7 @@ export interface ProjectSummary {
 }
 
 export interface Project extends ProjectSummary {
-  params: BuildingParams;
+  params: BuildingParams & { engineeringChecks?: EngineeringDraft };
   /** Model edits (divide, merge, releases, …) applied on top of the generated model */
   ops: Op[];
   /** Model read from a SAP2000 / ETABS / midas / IFC / DXF / CSV file; replaces the wizard model */
@@ -230,7 +231,7 @@ export const api = {
     return { ...p, ops: p.ops ?? [] };
   },
 
-  async saveProject(p: { id?: string; requestId?: string; name: string; mode: Project['mode']; params: BuildingParams; ops: Op[]; model?: Model }): Promise<Project> {
+  async saveProject(p: { id?: string; requestId?: string; name: string; mode: Project['mode']; params: Project['params']; ops: Op[]; model?: Model }): Promise<Project> {
     if ((await detectBackend()) === 'server') {
       const path = p.id ? `projects/${encodeURIComponent(p.id)}` : 'projects';
       return (await call<{ project: Project }>(path, {

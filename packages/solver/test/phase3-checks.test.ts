@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { analyze, checkBeamSeismic, checkColumnHoops, checkColumnJoint, checkPtService, checkPunching, checkSteelI, modelPunching, rectSection, type Model, type SteelIInput } from '../src';
+import { analyze, checkBeamSeismic, checkColumnHoops, checkColumnJoint, checkColumnSeismicShear, checkPtService, checkPunching, checkSteelI, modelPunching, rectSection, type Model, type SteelIInput } from '../src';
 
 const inch = 25.4, kip = 4.448221615, kipFt = kip * 0.3048, psi = 0.00689475729;
 const concrete = { width: 16 * inch, length: 16 * inch, depth: 5.75 * inch, fc: 4000 * psi };
@@ -91,6 +91,19 @@ describe('PT service, AISC and DPT section checks', () => {
     expect(a.pc).toBeLessThan(r.pc);
     expect(long.mcx).toBeLessThan(r.mcx);
     expect(checkSteelI({ ...steel, tf: 5 })!.scope).toBe('local-buckling');
+  });
+
+  it('uses the SMF column strength without concrete when both axial and seismic shear conditions apply', () => {
+    const input = { clearHeight: 3, topPositive: 230, topNegative: 240, bottomPositive: 245, bottomNegative: 220,
+      analysisShear: 120, axialCompression: 250, area: 220000, fc: 28, phiVn: 270, phiVs: 180 };
+    const r = checkColumnSeismicShear(input)!;
+    expect(r.seismicShear).toBeCloseTo(485 / 3);
+    expect(r.axialLimit).toBe(308);
+    expect(r.omitConcrete).toBe(true);
+    expect(r.ratio).toBeCloseTo((485 / 3) / 180);
+    expect(checkColumnSeismicShear({ ...input, axialCompression: 308 })?.designStrength).toBe(270);
+    expect(checkColumnSeismicShear({ ...input, analysisShear: 340 })?.designStrength).toBe(270);
+    expect(checkColumnSeismicShear({ ...input, phiVs: 0 })?.ratio).toBe(Infinity);
   });
 
   it('checks two opposite capacity shear cases, both ductility classes and the adverse joint direction', () => {

@@ -34,5 +34,5 @@ export { designPileCap, designMat, pileLayout, defaultPileCap, defaultMat, type 
 export { crossCheck, equilibriumChecks, memberHandCheck, tributaryChecks, appliedTotals, type CheckRow } from './crosscheck';
 export { checkPunching, checkPtService, type PunchingInput, type PtServiceInput, type PunchingDemand } from './punching';
 export { checkSteelI, type SteelIInput } from './steelDesign';
-export { checkBeamSeismic, checkColumnJoint, checkColumnHoops, type BeamSeismicInput, type ColumnJointInput, type ColumnHoopInput } from './seismicDetail';
+export { checkBeamSeismic, checkColumnJoint, checkColumnHoops, checkColumnSeismicShear, type BeamSeismicInput, type ColumnJointInput, type ColumnHoopInput, type ColumnSeismicShearInput } from './seismicDetail';
 export { modelPunching } from './modelPunching';

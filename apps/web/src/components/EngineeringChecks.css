@@ -1,6 +1,7 @@
 .eng-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
 .eng-tabs .btn[aria-pressed="true"] { border-color: var(--accent); font-weight: 700; }
 .eng-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(155px, 1fr)); gap: 9px; margin: 8px 0 12px; }
+fieldset.eng-fields { border: 0; padding: 0; min-width: 0; }
 .eng-fields input, .eng-fields select { min-width: 0; width: 100%; }
 .eng-scope { color: var(--mute); margin: 8px 0 12px; }
 .eng-check { display: flex; align-items: center; gap: 6px; padding: 5px 0; }

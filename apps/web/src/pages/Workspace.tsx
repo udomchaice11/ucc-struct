@@ -103,7 +103,7 @@ function Legend({ legend, units }: { legend: Legend; units: UnitSys }) {
 
 export default function Workspace({ user, backend, projectId, onHome, theme, setTheme }: { user: User; backend: Backend; projectId?: string; onHome: () => void; theme: Theme; setTheme: (t: Theme) => void }) {
   const { draft, setDraft, replaceDraft, canUndo, canRedo, undo: undoEdit, redo: redoEdit } = useProjectHistory(emptyDraft);
-  const { params, ops, imported, designCode } = draft;
+  const { params, ops, imported, designCode, engineeringChecks } = draft;
   const setField = <K extends keyof ProjectDraft>(key: K, value: SetStateAction<ProjectDraft[K]>) => {
     setDraft((current) => {
       const next = typeof value === 'function' ? (value as (value: ProjectDraft[K]) => ProjectDraft[K])(current[key]) : value;
@@ -216,6 +216,7 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
       const next: ProjectDraft = {
         params: normalizeParams(p.params as BuildingParams & Record<string, unknown>),
         designCode: p.params.designCode === 'aci' ? 'aci' : 'eit',
+        engineeringChecks: p.params.engineeringChecks,
         ops: p.ops ?? [], imported: p.model ?? null,
       };
       setSaveTarget(projectSaveTarget(next, p.id, p.updatedAt));
@@ -1621,7 +1622,8 @@ export default function Workspace({ user, backend, projectId, onHome, theme, set
       }} />}
       {forms.includes('engineeringChecks') && <EngineeringChecks key={checkSource ? `${checkSource.memberId}/${checkSource.run}` : 'manual'}
         onClose={() => closeForm('engineeringChecks')} source={checkSource} initial="punching" name={model.name} engineer={user.name}
-        initialUnits={units === 'tonf' ? 'tf' : units} storageKey={`ucc.engineering.${user.id}.${projectId ?? 'new'}`} />}
+        initialUnits={units === 'tonf' ? 'tf' : units} storageKey={`ucc.engineering.${user.id}.${projectId ?? 'new'}`}
+        project={{ draft: engineeringChecks, onChange: canSave ? (next) => setField('engineeringChecks', next) : undefined }} />}
       {report && a && ds && <Report model={model} params={params} a={a} ds={ds} ops={ops} warnings={warnings} engineer={user.name} result={result} level={pz} selected={selected} onClose={() => setReport(false)} />}
       {toast && <div className="toast glass fadein" role="status" style={{ top: 112 }}>{toast}</div>}
     </div>
